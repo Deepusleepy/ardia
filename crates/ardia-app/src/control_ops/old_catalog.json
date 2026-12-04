@@ -4963,7 +4963,7 @@
   "name": "devtools.batch",
   "area": "devtools",
   "mutates": true,
-  "description": "Send up to 64 DevTools commands on one session, one after another, and answer every result in order; by default it stops at the first error",
+  "description": "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false)",
   "params": {
    "type": "object",
    "properties": {
@@ -4985,6 +4985,10 @@
     "stopOnError": {
      "type": "boolean",
      "description": "Stop at the first command that fails (default true)"
+    },
+    "parallel": {
+     "type": "boolean",
+     "description": "Run up to 8 commands in parallel on this session and answer in order; implies stopOnError false (default false)"
     }
    },
    "required": [

@@ -1369,41 +1369,169 @@ pub mod socket {
         }
     }
 
+    const MAX_IN_FLIGHT: usize = 32;
+
+    type InFlight = Arc<(parking_lot::Mutex<usize>, parking_lot::Condvar)>;
+
+    struct InFlightSlot(InFlight);
+
+    impl InFlightSlot {
+        fn take(in_flight: &InFlight) -> Self {
+            *in_flight.0.lock() += 1;
+            Self(in_flight.clone())
+        }
+    }
+
+    impl Drop for InFlightSlot {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.0;
+            let mut count = lock.lock();
+            *count = count.saturating_sub(1);
+            cvar.notify_all();
+        }
+    }
+
+    fn still_approved_shared(coordinator: &Weak<AppCoordinator>, grant: &SharedGrant) -> bool {
+        still_approved(coordinator, &mut grant.lock())
+    }
+
+    fn serial_method(method: &str) -> bool {
+        crate::control_protocol::mutates(method)
+            || matches!(
+                method,
+                "hello"
+                    | "caller"
+                    | "subscribe"
+                    | "tabs.hold"
+                    | "tabs.release"
+                    | "devtools.attach"
+                    | "devtools.detach"
+                    | "devtools.perfTrace"
+            )
+    }
+
+    fn serial_request(line: &[u8]) -> bool {
+        crate::control_protocol::parse_request(line)
+            .map_or(true, |request| serial_method(&request.method))
+    }
+
+    #[derive(Clone)]
+    struct Replier {
+        connection: u64,
+        coordinator: Weak<AppCoordinator>,
+        grant: SharedGrant,
+        writer: crate::control_events::Writer,
+        permit: crate::control_events::Permit,
+    }
+
+    impl Replier {
+        fn live(&self) -> bool {
+            self.coordinator
+                .upgrade()
+                .is_some_and(|c| c.control_connection_live(self.connection))
+                && still_approved_shared(&self.coordinator, &self.grant)
+        }
+
+        fn answer(&self, request: u64, line: &[u8], peer: Option<&UnixStream>) -> bool {
+            let _counting = crate::counted::carried().enter();
+            let peer_left = || peer.is_some_and(crate::control_doorbell::peer_left);
+            let answer = answer_wire_line_with(
+                self.connection,
+                request,
+                line,
+                &self.coordinator,
+                Some(&peer_left),
+            );
+            if !self.live()
+                || !crate::control_events::write_permitted(&self.writer, &*self.permit, &answer)
+            {
+                return false;
+            }
+            crate::control_events::after_reply(self.connection, request);
+            true
+        }
+    }
+
+    struct InFlightGate<'a> {
+        replier: &'a Replier,
+        stop: &'a AtomicBool,
+        in_flight: &'a InFlight,
+        broken: &'a AtomicBool,
+    }
+
+    impl InFlightGate<'_> {
+        fn wait_until_at_most(&self, most: usize) -> bool {
+            let (lock, cvar) = &**self.in_flight;
+            loop {
+                let mut count = lock.lock();
+                if self.broken.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
+                    return false;
+                }
+                if *count <= most {
+                    return true;
+                }
+                let _ = cvar.wait_for(&mut count, Duration::from_millis(200));
+                let still_waiting = *count > most;
+                drop(count);
+                if still_waiting && !self.replier.live() {
+                    return false;
+                }
+            }
+        }
+    }
+
     fn serve_connection(
         connection: u64,
         stream: UnixStream,
         coordinator: &Weak<AppCoordinator>,
         stop: &AtomicBool,
-        mut grant: Grant,
+        grant: Grant,
     ) {
         let Ok(writer) = stream.try_clone() else {
             return;
         };
-        let writer = ExpiringWriter::new(writer, grant.clone(), coordinator.clone());
+        let writer = ExpiringWriter::new(writer, grant, coordinator.clone());
         let shared = writer.grant.clone();
         let writer: crate::control_events::Writer =
             Arc::new(parking_lot::Mutex::new(Box::new(writer)));
         let permit = write_permit(connection, coordinator, &shared, stream.try_clone().ok());
         crate::control_events::connected_with(connection, writer.clone(), permit.clone());
         let timeouts = stream.try_clone().ok();
+        let replier = Replier {
+            connection,
+            coordinator: coordinator.clone(),
+            grant: shared.clone(),
+            writer: writer.clone(),
+            permit: permit.clone(),
+        };
+        let in_flight: InFlight =
+            Arc::new((parking_lot::Mutex::new(0), parking_lot::Condvar::new()));
+        let broken = Arc::new(AtomicBool::new(false));
+        let gate = InFlightGate {
+            replier: &replier,
+            stop,
+            in_flight: &in_flight,
+            broken: &broken,
+        };
         let mut reader = BufReader::new(stream);
         let mut line = Vec::new();
         loop {
-            if stop.load(Ordering::Acquire) {
-                return;
+            if stop.load(Ordering::Acquire) || broken.load(Ordering::Acquire) {
+                break;
             }
             if let Some(stream) = &timeouts {
-                let _ = stream.set_read_timeout(read_timeout(&grant, now_seconds()));
+                let _ = stream.set_read_timeout(read_timeout(&shared.lock(), now_seconds()));
             }
             match read_line(&mut reader, &mut line) {
                 Ok(true) => {}
-                Ok(false) => return,
+                Ok(false) => break,
                 Err(problem)
                     if matches!(
                         problem.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) && grant.until.is_some() =>
+                    ) && shared.lock().until.is_some() =>
                 {
+                    let mut grant = shared.lock();
                     if !expired(&grant, now_seconds()) || still_approved(coordinator, &mut grant) {
                         continue;
                     }
@@ -1411,6 +1539,7 @@ pub mod socket {
                 }
                 Err(problem) => {
                     if problem.kind() == io::ErrorKind::InvalidData {
+                        let _ = gate.wait_until_at_most(0);
                         let answer = reply(
                             Value::Null,
                             Err(ControlError::new("bad_request", problem.to_string())),
@@ -1424,33 +1553,52 @@ pub mod socket {
                     return;
                 }
             }
-            let request = std::mem::take(&mut line);
-            let trimmed = request.trim_ascii();
-            if trimmed.is_empty() {
+            let raw = std::mem::take(&mut line);
+            let payload = raw.trim_ascii().to_vec();
+            if payload.is_empty() {
                 continue;
             }
-            let _counting = crate::counted::carried().enter();
-            if !still_approved(coordinator, &mut grant) {
+            if !still_approved_shared(coordinator, &shared) {
                 return;
             }
             let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-            let peer_left = || {
-                timeouts
-                    .as_ref()
-                    .is_some_and(crate::control_doorbell::peer_left)
-            };
-            let answer =
-                answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_left));
-            let live = coordinator
-                .upgrade()
-                .is_some_and(|c| c.control_connection_live(connection));
-            if !live || !still_approved(coordinator, &mut grant) {
+            if serial_request(&payload) {
+                if !gate.wait_until_at_most(0)
+                    || !replier.answer(request, &payload, timeouts.as_ref())
+                {
+                    return;
+                }
+                continue;
+            }
+            if !gate.wait_until_at_most(MAX_IN_FLIGHT - 1) {
                 return;
             }
-            if !crate::control_events::write_permitted(&writer, &*permit, &answer) {
+            let slot = InFlightSlot::take(&in_flight);
+            let worker = replier.clone();
+            let worker_broken = broken.clone();
+            let worker_peer = timeouts.as_ref().and_then(|s| s.try_clone().ok());
+            let worker_payload = payload.clone();
+            let carried = crate::counted::carried();
+            let scope = crate::control_scope::ControlScope::current();
+            let spawned = std::thread::Builder::new()
+                .name("ardia-ipc-req".into())
+                .spawn(move || {
+                    let _counting = carried.enter();
+                    let _slot = slot;
+                    let _scope = scope.enter();
+                    if !worker.answer(request, &worker_payload, worker_peer.as_ref()) {
+                        worker_broken.store(true, Ordering::Release);
+                        if let Some(stream) = worker_peer {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        }
+                    }
+                });
+            if spawned.is_err() && !replier.answer(request, &payload, timeouts.as_ref()) {
                 return;
             }
-            crate::control_events::after_reply(connection, request);
+        }
+        if !broken.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+            let _ = gate.wait_until_at_most(0);
         }
     }
 
@@ -1487,6 +1635,27 @@ pub mod socket {
                     }
                     None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
                 }
+            }
+        }
+
+        #[test]
+        fn only_read_only_requests_run_alongside_others_on_one_connection() {
+            for line in [
+                br#"{"id":1,"method":"tabs.list"}"#.as_slice(),
+                br#"{"id":2,"method":"tabs.screenshot","params":{"tab":"1"}}"#,
+            ] {
+                assert!(!serial_request(line), "{}", String::from_utf8_lossy(line));
+            }
+            for line in [
+                br#"{"id":1,"method":"devtools.batch","params":{"session":1}}"#.as_slice(),
+                br#"{"id":2,"method":"hello"}"#,
+                br#"{"id":3,"method":"subscribe","params":{"events":[]}}"#,
+                br#"{"id":4,"method":"devtools.attach","params":{"tab":"1"}}"#,
+                br#"{"id":5,"method":"devtools.detach","params":{"session":1}}"#,
+                br#"{"id":6,"method":"tabs.hold","params":{"tab":"1"}}"#,
+                b"not json",
+            ] {
+                assert!(serial_request(line), "{}", String::from_utf8_lossy(line));
             }
         }
 

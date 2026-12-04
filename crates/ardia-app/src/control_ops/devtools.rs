@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use crate::control_scope::PerScope;
+use futures::StreamExt as _;
 use serde_json::{Map, Value, json};
 
 use super::tab_engine::{engine_failure, engine_tab};
@@ -11,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
 pub const MAX_BATCH: usize = 64;
+const MAX_PARALLEL_BATCH: usize = 8;
 
 static EPOCH: PerScope<u64> = PerScope::new();
 
@@ -313,13 +315,49 @@ fn batch_commands(params: &Value) -> Result<Vec<Command>, ControlError> {
         .collect()
 }
 
+fn batch_mode(params: &Value) -> Result<(bool, bool), ControlError> {
+    let parallel = params.get("parallel") == Some(&Value::Bool(true));
+    if parallel && params.get("stopOnError") == Some(&Value::Bool(true)) {
+        return Err(ControlError::new(
+            "bad_request",
+            "parallel and stopOnError cannot both be true.",
+        ));
+    }
+    let stop_on_error = !parallel && params.get("stopOnError") != Some(&Value::Bool(false));
+    Ok((parallel, stop_on_error))
+}
+
+fn batch_entry(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(reply) => reply,
+        Err(message) => json!({ "error": { "message": message } }),
+    }
+}
+
+async fn batch_send(
+    engine: &dyn ardia_engine::BrowserEngine,
+    connection: u64,
+    session: i64,
+    command: &Command,
+    write: crate::request_ticket::WriteToken,
+) -> Result<Value, String> {
+    let owned = owned_session(connection, session).map_err(|problem| problem.message)?;
+    let args = send_args(connection, session, command, None);
+    devtools_send(engine, &owned.profile, &args, write)
+        .await
+        .map_err(|problem| problem.to_string())
+}
+
 fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let commands = match batch_commands(&params) {
         Ok(commands) => commands,
         Err(problem) => return done(Err(problem)),
     };
     let session = session_of(&params);
-    let stop_on_error = params.get("stopOnError") != Some(&Value::Bool(false));
+    let (parallel, stop_on_error) = match batch_mode(&params) {
+        Ok(mode) => mode,
+        Err(problem) => return done(Err(problem)),
+    };
     let Some(engine) = c.engine() else {
         return done(Err(ControlError::new("failed", STOPPED)));
     };
@@ -327,31 +365,48 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     c.spawn(async move {
         let total = commands.len();
         let mut results = Vec::new();
-        for command in &commands {
-            let write = match serving
+        if parallel {
+            if let Err(problem) = serving
                 .still()
                 .and_then(|_| crate::request_ticket::admit_write())
             {
-                Ok(write) => write,
-                Err(problem) if results.is_empty() => return done(Err(problem)),
-                Err(_) => break,
-            };
-            let outcome = match owned_session(connection, session) {
-                Err(problem) => Err(problem.message),
-                Ok(owned) => {
-                    let args = send_args(connection, session, command, None);
-                    devtools_send(engine.as_ref(), &owned.profile, &args, write)
-                        .await
-                        .map_err(|problem| problem.to_string())
+                return done(Err(problem));
+            }
+            let serving = &serving;
+            let engine = engine.as_ref();
+            let mut outcomes: Vec<Option<Value>> = vec![None; total];
+            let mut finished = futures::stream::iter(commands.iter().enumerate())
+                .map(|(index, command)| async move {
+                    let write = serving
+                        .still()
+                        .and_then(|_| crate::request_ticket::admit_write())
+                        .ok()?;
+                    let outcome = batch_send(engine, connection, session, command, write).await;
+                    Some((index, batch_entry(outcome)))
+                })
+                .buffer_unordered(MAX_PARALLEL_BATCH);
+            while let Some(outcome) = finished.next().await {
+                if let Some((index, entry)) = outcome {
+                    outcomes[index] = Some(entry);
                 }
-            };
-            match outcome {
-                Ok(reply) => results.push(reply),
-                Err(message) => {
-                    results.push(json!({ "error": { "message": message } }));
-                    if stop_on_error {
-                        break;
-                    }
+            }
+            results.extend(outcomes.into_iter().map_while(|entry| entry));
+        } else {
+            for command in &commands {
+                let write = match serving
+                    .still()
+                    .and_then(|_| crate::request_ticket::admit_write())
+                {
+                    Ok(write) => write,
+                    Err(problem) if results.is_empty() => return done(Err(problem)),
+                    Err(_) => break,
+                };
+                let outcome =
+                    batch_send(engine.as_ref(), connection, session, command, write).await;
+                let failed = outcome.is_err();
+                results.push(batch_entry(outcome));
+                if failed && stop_on_error {
+                    break;
                 }
             }
         }
@@ -682,12 +737,13 @@ pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "devtools.batch",
         mutates: true,
-        description: "Send up to 64 DevTools commands on one session, one after another, and answer every result in order; by default it stops at the first error",
+        description: "Send up to 64 DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to 8 in parallel when parallel is true (which implies stopOnError false)",
         params: || {
             json!({ "type": "object", "properties": {
                 "session": session_param(),
                 "commands": { "type": "array", "minItems": 1, "maxItems": MAX_BATCH, "items": { "type": "object" }, "description": "[{method, params?, sessionId?}]" },
-                "stopOnError": { "type": "boolean", "description": "Stop at the first command that fails (default true)" }
+                "stopOnError": { "type": "boolean", "description": "Stop at the first command that fails (default true)" },
+                "parallel": { "type": "boolean", "description": "Run up to 8 commands in parallel on this session and answer in order; implies stopOnError false (default false)" }
             }, "required": ["session", "commands"], "additionalProperties": false })
         },
         result: "{results: [{result} | {error}], completed, stopped}",
@@ -777,6 +833,21 @@ mod tests {
         assert_eq!(
             not_object.as_deref(),
             Some("commands[0] must be {method, params?, sessionId?}.")
+        );
+        assert_eq!(batch_mode(&json!({})).ok(), Some((false, true)));
+        assert_eq!(
+            batch_mode(&json!({ "parallel": true })).ok(),
+            Some((true, false))
+        );
+        assert_eq!(
+            batch_mode(&json!({ "parallel": true, "stopOnError": false })).ok(),
+            Some((true, false))
+        );
+        assert_eq!(
+            batch_mode(&json!({ "parallel": true, "stopOnError": true }))
+                .err()
+                .map(|e| e.code),
+            Some("bad_request")
         );
     }
 

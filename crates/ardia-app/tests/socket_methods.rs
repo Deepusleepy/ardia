@@ -1052,6 +1052,253 @@ fn an_inspection_session_whose_close_was_lost_is_opened_again_for_the_next_logpo
 }
 
 #[test]
+fn devtools_parallel_batch_preserves_order_and_screenshot_forwards_fast_options() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://parallel.example");
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", |_, _| {
+            Ok(json!({ "session": 32, "targetId": "TARGET2" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", |_, args| {
+            let method = args["method"].as_str().unwrap_or_default().to_owned();
+            if method == "Fail.step" {
+                return Err(ardia_engine::EngineError::failed("no such method"));
+            }
+            Ok(json!({ "result": { "echo": method } }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_screenshot", |_, args| {
+            Ok(json!({
+                "data": "AA==",
+                "format": "jpeg",
+                "width": 640,
+                "height": 360,
+                "hidden": false,
+                "freshFrame": args.get("freshFrame").cloned().unwrap_or(Value::Bool(true)),
+                "seenMaxEdge": args.get("maxEdge").cloned().unwrap_or(Value::Null),
+                "maxEdgeIsInt": args.get("maxEdge").is_some_and(Value::is_i64)
+            }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_cancel", |_, _| Ok(json!({})));
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        let attached = c.call("devtools.attach", json!({ "tab": tab_id }));
+        let batch = c.call(
+            "devtools.batch",
+            json!({
+                "session": 32,
+                "parallel": true,
+                "commands": [
+                    { "method": "DOM.enable" },
+                    { "method": "Fail.step" },
+                    { "method": "CSS.enable" }
+                ]
+            }),
+        );
+        let shot = c.call(
+            "tabs.screenshot",
+            json!({
+                "tab": tab_id,
+                "format": "jpeg",
+                "quality": 75,
+                "maxEdge": 640.0,
+                "freshFrame": false
+            }),
+        );
+        let detached = c.call("devtools.detach", json!({ "session": 32 }));
+        vec![attached, batch, shot, detached]
+    });
+    assert_eq!(replies[0]["result"]["session"], 32, "{}", replies[0]);
+    assert_eq!(replies[1]["result"]["completed"], 2, "{}", replies[1]);
+    assert_eq!(replies[1]["result"]["stopped"], false);
+    assert_eq!(
+        replies[1]["result"]["results"][0]["result"]["echo"],
+        "DOM.enable"
+    );
+    assert!(
+        replies[1]["result"]["results"][1]["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no such method")),
+        "{}",
+        replies[1]
+    );
+    assert_eq!(
+        replies[1]["result"]["results"][2]["result"]["echo"],
+        "CSS.enable"
+    );
+    assert_eq!(replies[2]["result"]["freshFrame"], false, "{}", replies[2]);
+    assert_eq!(replies[2]["result"]["seenMaxEdge"], 640);
+    assert_eq!(replies[2]["result"]["maxEdgeIsInt"], true);
+    assert_eq!(replies[3]["result"]["closed"], true);
+}
+
+fn wait_for_held(engine: &MockBrowserEngine, count: usize) -> Vec<(u64, String)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let held: Vec<(u64, String)> = engine
+            .gate()
+            .held()
+            .into_iter()
+            .map(|held| {
+                let method = match held.kind {
+                    ardia_engine::mock_gate::HeldKind::Service { args, .. } => {
+                        args["method"].as_str().unwrap_or_default().to_owned()
+                    }
+                    other => other.label(),
+                };
+                (held.id, method)
+            })
+            .collect();
+        if held.len() >= count {
+            return held;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "only {} of {count} engine calls were waiting",
+            held.len()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_parallel_batch_runs_eight_commands_at_once_and_answers_in_request_order() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://overlap.example");
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", |_, _| {
+            Ok(json!({ "session": 33, "targetId": "TARGET3" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", |_, args| {
+            Ok(json!({ "result": { "echo": args["method"].clone() } }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    let engine = r.engine.clone();
+    let tab_id = tab.to_string();
+    let (batch, first_wave, peak, second_wave) = r.talk(move |c| {
+        let attached = c.call("devtools.attach", json!({ "tab": tab_id }));
+        assert_eq!(attached["result"]["session"], 33, "{attached}");
+        engine.gate().hold_services(&["ac_cli_devtools_send"]);
+        let commands: Vec<Value> = (0..10)
+            .map(|step| json!({ "method": format!("Step.n{step}") }))
+            .collect();
+        let id = c.send(
+            "devtools.batch",
+            json!({ "session": 33, "parallel": true, "commands": commands }),
+        );
+        let first_wave = wait_for_held(&engine, 8);
+        std::thread::sleep(Duration::from_millis(150));
+        let peak = engine.gate().held().len();
+        for (held, _) in first_wave.iter().rev() {
+            assert!(engine.gate().release(*held));
+        }
+        let second_wave = wait_for_held(&engine, 2);
+        engine.gate().stop_holding();
+        for (held, _) in second_wave.iter().rev() {
+            assert!(engine.gate().release(*held));
+        }
+        let batch = c.reply_to(id);
+        c.call("devtools.detach", json!({ "session": 33 }));
+        (batch, first_wave, peak, second_wave)
+    });
+    let started: Vec<&str> = first_wave.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        started,
+        (0..8)
+            .map(|step| format!("Step.n{step}"))
+            .collect::<Vec<_>>(),
+        "the first eight commands start together"
+    );
+    assert_eq!(peak, 8, "no more than eight commands run at once");
+    let rest: Vec<&str> = second_wave.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(rest, ["Step.n8", "Step.n9"]);
+    assert_eq!(batch["result"]["completed"], 10, "{batch}");
+    assert_eq!(batch["result"]["stopped"], false, "{batch}");
+    for step in 0..10 {
+        assert_eq!(
+            batch["result"]["results"][step]["result"]["echo"],
+            format!("Step.n{step}"),
+            "{batch}"
+        );
+    }
+}
+
+#[test]
+fn a_too_long_line_is_refused_only_after_the_replies_already_in_flight() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://framing.example");
+    r.engine.set_service_handler("ac_cli_screenshot", |_, _| {
+        Ok(json!({
+            "data": "AA==",
+            "format": "jpeg",
+            "width": 1,
+            "height": 1,
+            "hidden": false,
+            "freshFrame": true
+        }))
+    });
+    r.engine
+        .set_service_handler("ac_cli_cancel", |_, _| Ok(json!({})));
+    let engine = r.engine.clone();
+    let tab_id = tab.to_string();
+    let (early, shot, refused, ended) = r.talk(move |c| {
+        engine.gate().hold_services(&["ac_cli_screenshot"]);
+        let id = c.send("tabs.screenshot", json!({ "tab": tab_id }));
+        wait_for_held(&engine, 1);
+        c.writer
+            .write_all(&vec![b'a'; ardia_app::ipc::wire::MAX_LINE + 2])
+            .unwrap();
+        c.reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut early = String::new();
+        let early_read = c.reader.read_line(&mut early);
+        c.reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        engine.gate().stop_holding();
+        assert_eq!(engine.gate().release_all(), 1);
+        let shot = c.reply_to(id);
+        let mut refused = String::new();
+        c.reader.read_line(&mut refused).unwrap();
+        let mut ended = String::new();
+        let ended_bytes = c.reader.read_line(&mut ended).unwrap_or(0);
+        (
+            early_read.err().map(|e| e.kind()),
+            shot,
+            serde_json::from_str::<Value>(&refused).unwrap(),
+            ended_bytes,
+        )
+    });
+    assert!(
+        matches!(
+            early,
+            Some(std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+        ),
+        "nothing is written while the screenshot is still in flight: {early:?}"
+    );
+    assert_eq!(shot["result"]["format"], "jpeg", "{shot}");
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    assert_eq!(refused["error"]["message"], "the request is too long");
+    assert_eq!(ended, 0, "the connection closes after the refusal");
+}
+
+#[test]
 fn prompt_methods_list_nothing_and_refuse_unknown_prompts() {
     let r = running();
     let window = r.main_window();

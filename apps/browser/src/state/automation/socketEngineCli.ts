@@ -61,9 +61,14 @@ async function send(params: Record<string, unknown>, call: SocketCall) {
   return reply;
 }
 
+const MAX_PARALLEL_BATCH = 8;
+
 async function batch(params: Record<string, unknown>, call: SocketCall) {
   const commands = params.commands as unknown[];
-  const stopOnError = params.stopOnError !== false;
+  const parallel = params.parallel === true;
+  if (parallel && params.stopOnError === true) throw new OpError("bad_request", "parallel and stopOnError cannot both be true.");
+  const stopOnError = !parallel && params.stopOnError !== false;
+  const session = params.session as number;
   const checked = commands.map((command, index) => {
     if (typeof command !== "object" || command === null || Array.isArray(command)) throw new OpError("bad_request", `commands[${index}] must be {method, params?, sessionId?}.`);
     const fields = command as Record<string, unknown>;
@@ -71,14 +76,33 @@ async function batch(params: Record<string, unknown>, call: SocketCall) {
     if (unknown) throw new OpError("bad_request", `commands[${index}] has ${unknown}, which a command doesn't take.`);
     return { method: checkedMethod(fields.method), params: checkedParams(fields.params), sessionId: checkedChild(fields.sessionId) };
   });
-  const results: ({ result: Record<string, unknown>; offscreen?: boolean } | { error: { message: string } })[] = [];
-  for (const command of checked) {
-    call.stillServing();
+  const runOne = async (command: { method: string; params?: Record<string, unknown>; sessionId?: string }) => {
     try {
-      results.push(await sendOn(call.connection, { session: params.session as number, ...command }));
+      return await sendOn(call.connection, { session, ...command });
     } catch (error) {
-      results.push({ error: { message: engineFailure(error).message } });
-      if (stopOnError) break;
+      return { error: { message: engineFailure(error).message } };
+    }
+  };
+  let results: ({ result: Record<string, unknown>; offscreen?: boolean } | { error: { message: string } })[];
+  if (parallel) {
+    call.stillServing();
+    results = new Array(checked.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(MAX_PARALLEL_BATCH, checked.length) }, async () => {
+      while (cursor < checked.length) {
+        const index = cursor++;
+        call.stillServing();
+        results[index] = await runOne(checked[index]!);
+      }
+    });
+    await Promise.all(workers);
+  } else {
+    results = [];
+    for (const command of checked) {
+      call.stillServing();
+      const entry = await runOne(command);
+      results.push(entry);
+      if ("error" in entry && stopOnError) break;
     }
   }
   call.stillServing();
@@ -208,12 +232,13 @@ const DEVTOOLS_SESSION_METHODS: MethodSpec[] = [
   {
     name: "devtools.batch",
     mutates: true,
-    description: `Send up to ${MAX_BATCH} DevTools commands on one session, one after another, and answer every result in order; by default it stops at the first error`,
+    description: `Send up to ${MAX_BATCH} DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to ${MAX_PARALLEL_BATCH} in parallel when parallel is true (which implies stopOnError false)`,
     params: obj(
       {
         session: SESSION,
         commands: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object" }, description: "[{method, params?, sessionId?}]" },
         stopOnError: bool("Stop at the first command that fails (default true)"),
+        parallel: bool(`Run up to ${MAX_PARALLEL_BATCH} commands in parallel on this session and answer in order; implies stopOnError false (default false)`),
       },
       ["session", "commands"],
     ),

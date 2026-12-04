@@ -18,6 +18,7 @@
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/unguessable_token.h"
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
@@ -37,6 +38,10 @@ using Outcome = base::expected<base::DictValue, std::string>;
 constexpr std::string_view kConsoleDelta = "Ardia.consoleDelta";
 constexpr std::string_view kFocusedFrameOrigin = "Ardia.focusedFrameOrigin";
 constexpr std::string_view kHitTest = "Ardia.hitTest";
+#if BUILDFLAG(IS_MAC)
+constexpr std::string_view kPageScriptId = "Ardia.pageScriptId";
+constexpr std::string_view kSetLeanMode = "Ardia.setLeanMode";
+#endif
 constexpr double kMaxSeq = 9007199254740991.0;
 constexpr size_t kMaxOriginParam = 2048;
 
@@ -62,6 +67,9 @@ class DocumentIdentity : public content::DocumentUserData<DocumentIdentity> {
   ~DocumentIdentity() override = default;
 
   const base::UnguessableToken& token() const { return token_; }
+  std::optional<int32_t> page_script_id() const { return page_script_id_; }
+  void set_page_script_id(int32_t script_id) { page_script_id_ = script_id; }
+  void clear_page_script_id() { page_script_id_.reset(); }
 
  private:
   explicit DocumentIdentity(content::RenderFrameHost* frame)
@@ -70,6 +78,7 @@ class DocumentIdentity : public content::DocumentUserData<DocumentIdentity> {
   friend class content::DocumentUserData<DocumentIdentity>;
 
   const base::UnguessableToken token_;
+  std::optional<int32_t> page_script_id_;
   DOCUMENT_USER_DATA_KEY_DECL();
 };
 
@@ -220,11 +229,55 @@ Outcome ReadFocusedFrameOrigin(const base::DictValue& params,
   return out;
 }
 
+#if BUILDFLAG(IS_MAC)
+Outcome ReadPageScriptId(const base::DictValue& params,
+                         content::WebContents* contents) {
+  if (std::optional<std::string> unknown = UnknownParam(params, {})) {
+    return base::unexpected(*unknown);
+  }
+  base::DictValue out;
+  content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
+  if (!frame || !frame->IsRenderFrameLive()) {
+    out.Set("scriptId", base::Value());
+    return out;
+  }
+  if (!FrameInspectable(frame)) {
+    return base::unexpected("ardia: DevTools can't inspect the main frame");
+  }
+  DocumentIdentity* doc = DocumentIdentity::GetForCurrentDocument(frame);
+  if (doc && doc->page_script_id()) {
+    out.Set("scriptId", base::NumberToString(*doc->page_script_id()));
+  } else {
+    out.Set("scriptId", base::Value());
+  }
+  return out;
+}
+#endif
+
+}
+
+void SetDocumentPageScriptId(content::RenderFrameHost* frame,
+                             int32_t script_id) {
+  if (!frame) {
+    return;
+  }
+  if (script_id <= 0) {
+    if (DocumentIdentity* doc = DocumentIdentity::GetForCurrentDocument(frame)) {
+      doc->clear_page_script_id();
+    }
+    return;
+  }
+  DocumentIdentity::GetOrCreateForCurrentDocument(frame)->set_page_script_id(
+      script_id);
 }
 
 bool IsPageSignalMethod(std::string_view method) {
   return method == kConsoleDelta || method == kFocusedFrameOrigin ||
-         method == kHitTest;
+         method == kHitTest
+#if BUILDFLAG(IS_MAC)
+         || method == kPageScriptId || method == kSetLeanMode
+#endif
+      ;
 }
 
 base::ScopedClosureRunner RunPageSignal(std::string_view method,
@@ -249,6 +302,12 @@ base::ScopedClosureRunner RunPageSignal(std::string_view method,
     Answer(std::move(reply), ReadFocusedFrameOrigin(params, contents));
     return base::ScopedClosureRunner();
   }
+#if BUILDFLAG(IS_MAC)
+  if (method == kPageScriptId) {
+    Answer(std::move(reply), ReadPageScriptId(params, contents));
+    return base::ScopedClosureRunner();
+  }
+#endif
   if (method != kHitTest) {
     Answer(std::move(reply), base::unexpected("ardia: unknown Ardia method"));
     return base::ScopedClosureRunner();

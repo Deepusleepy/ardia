@@ -26,6 +26,7 @@
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "ardia/core/ac_page_limits.h"
+#include "ardia/core/ac_page_script_report.h"
 #include "ardia/core/ac_prerender_posts.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -113,6 +114,15 @@ class ACPageObserver : public content::RenderFrameObserver,
 
   void OnDestruct() override { delete this; }
 
+  void DidCommitProvisionalLoad(ui::PageTransition transition) override {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!frame || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    page_script_.Committed(frame->GetDocument().Token());
+    MaybeReportPageScript();
+  }
+
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override {
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
@@ -190,12 +200,23 @@ class ACPageObserver : public content::RenderFrameObserver,
     page_script_id_ = script_id;
     receive_.Reset(isolate, receive.As<v8::Function>());
     receive_context_.Reset(isolate, context);
+    if (installed_for_web_ && frame->IsOutermostMainFrame()) {
+      page_script_.Installed(frame->GetDocument().Token(), script_id);
+      MaybeReportPageScript();
+    }
   }
 
   void WillReleaseScriptContext(v8::Local<v8::Context> context,
                                 int32_t world_id) override {
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
       return;
+    }
+    if (page_script_.Released() && host_.is_bound()) {
+      blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+      if (frame && frame->IsOutermostMainFrame() &&
+          !frame->GetDocument().IsPrerendering()) {
+        host_->NotePageScript(0);
+      }
     }
     receive_.Reset();
     receive_context_.Reset();
@@ -462,6 +483,27 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
   }
 
+  void MaybeReportPageScript() {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!frame || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    blink::WebDocument document = frame->GetDocument();
+    if (!page_script_.Ready(document.Token())) {
+      return;
+    }
+    if (document.IsPrerendering()) {
+      document.AddPostPrerenderingActivationStep(
+          base::BindOnce(&ACPageObserver::MaybeReportPageScript,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
+    if (!host_.is_bound()) {
+      render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&host_);
+    }
+    host_->NotePageScript(page_script_.Take());
+  }
+
   void Answer(int id, std::optional<std::string> json) {
     auto it = evaluations_.find(id);
     if (it == evaluations_.end()) {
@@ -489,6 +531,7 @@ class ACPageObserver : public content::RenderFrameObserver,
   std::map<int, EvaluateCallback> evaluations_;
   int last_evaluation_ = 0;
   std::string page_color_;
+  PageScriptReport<blink::DocumentToken> page_script_;
   bool installed_for_web_ = false;
   bool installing_ = false;
   raw_ptr<content::RenderFrame> registered_frame_;

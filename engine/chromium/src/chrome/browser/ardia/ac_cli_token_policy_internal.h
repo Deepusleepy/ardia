@@ -115,6 +115,7 @@ class TokenClient : public ArdiaDevToolsTokenClient {
   bool tracing_confirmed_ = false;
   int tracing_starts_pending_ = 0;
   uint64_t trace_start_epoch_ = 0;
+  std::map<std::string, base::ScopedClosureRunner> lean_leases_;
   bool wedged_ = false;
   bool closed_ = false;
   base::WeakPtrFactory<TokenClient> weak_factory_{this};

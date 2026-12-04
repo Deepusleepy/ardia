@@ -8,6 +8,9 @@ class GURL {
   GURL() = default;
   explicit GURL(std::string spec) : spec_(std::move(spec)) {}
   const std::string& spec() const { return spec_; }
+  bool SchemeIsHTTPOrHTTPS() const {
+    return spec_.starts_with("http://") || spec_.starts_with("https://");
+  }
  private:
   std::string spec_;
 };

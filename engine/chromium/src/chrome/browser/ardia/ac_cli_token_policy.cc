@@ -24,6 +24,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "chrome/browser/ardia/ac_cli_token_policy_internal.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
@@ -34,6 +35,10 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/ardia/ac_cli_lean_mode.h"
+#endif
 
 namespace ardia {
 namespace cli_token_policy_internal {
@@ -182,6 +187,7 @@ void TokenClient::Close() {
   ++ClosedTotal();
   outstanding_.clear();
   running_.clear();
+  lean_leases_.clear();
   if (close_) {
     close_.Run();
   }
@@ -349,10 +355,32 @@ bool TokenClient::StartPageSignal(int id,
   const base::DictValue empty;
   const std::pair<std::string, int> key(session, id);
   outstanding_[key] = std::string();
-  running_[key] = RunPageSignal(
+#if BUILDFLAG(IS_MAC)
+  if (method == "Ardia.setLeanMode") {
+    auto outcome = RunSetLeanMode(params ? *params : empty, contents);
+    if (!outcome.has_value()) {
+      PageSignalAnswered(id, session,
+                         base::unexpected(std::move(outcome.error())));
+      return false;
+    }
+    if (outcome->enabled) {
+      lean_leases_[session] = std::move(outcome->lease);
+    } else {
+      lean_leases_.erase(session);
+    }
+    base::DictValue out;
+    out.Set("enabled", IsLeanModeEnabled(contents));
+    PageSignalAnswered(id, session, std::move(out));
+    return false;
+  }
+#endif
+  base::ScopedClosureRunner cancel = RunPageSignal(
       method, params ? *params : empty, contents,
       base::BindOnce(&TokenClient::PageSignalAnswered,
                      weak_factory_.GetWeakPtr(), id, session));
+  if (outstanding_.contains(key)) {
+    running_[key] = std::move(cancel);
+  }
   return false;
 }
 

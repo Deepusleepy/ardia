@@ -31,6 +31,8 @@ bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents);
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents* contents);
 
 DevToolsAgentHost* ArdiaDevToolsAgentHostForId(const std::string& id);
+
+void ArdiaUpdateSubresourceLoaderFactories(WebContents* contents);
 }
 
 namespace gfx {

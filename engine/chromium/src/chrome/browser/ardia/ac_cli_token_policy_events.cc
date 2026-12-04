@@ -358,6 +358,7 @@ void TokenClient::ForgetSession(const std::string& session) {
   std::erase_if(withheld_, [&](const auto& entry) {
     return entry.first == session;
   });
+  lean_leases_.erase(session);
 }
 
 void TokenClient::ForgetSessionTree(const std::string& session) {

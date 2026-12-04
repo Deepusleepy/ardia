@@ -650,7 +650,16 @@
    // TODO(dgozman): cleanup touch callbacks as well?
 --- a/content/browser/devtools/render_frame_devtools_agent_host.cc
 +++ b/content/browser/devtools/render_frame_devtools_agent_host.cc
-@@ -548,6 +548,24 @@
+@@ -85,6 +85,8 @@
+ #include "third_party/blink/public/mojom/devtools/devtools_agent.mojom.h"
+ #include "third_party/blink/public/public_buildflags.h"
+
++#include "ardia/core/ac_content_hooks.h"  // nogncheck
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/browser/renderer_host/compositor_impl_android.h"
+ #include "content/public/browser/render_widget_host_view.h"
+@@ -548,6 +550,24 @@
      return;
    }
    NavigationRequest* request = NavigationRequest::From(navigation_handle);
@@ -675,6 +684,24 @@
    for (auto* tracing : protocol::TracingHandler::ForAgentHost(this)) {
      tracing->ReadyToCommitNavigation(request);
    }
+@@ -1248,4 +1268,17 @@
+   });
+ }
+
++void ArdiaUpdateSubresourceLoaderFactories(WebContents* contents) {
++  if (!contents || contents->IsBeingDestroyed()) {
++    return;
++  }
++  static_cast<WebContentsImpl*>(contents)
++      ->ForEachRenderFrameHostImplIncludingSpeculative(
++          [](RenderFrameHostImpl* frame) {
++            if (frame && frame->IsRenderFrameLive()) {
++              frame->UpdateSubresourceLoaderFactories();
++            }
++          });
++}
++
+ }  // namespace content
 --- a/content/browser/devtools/protocol/input_handler.h
 +++ b/content/browser/devtools/protocol/input_handler.h
 @@ -5,9 +5,12 @@

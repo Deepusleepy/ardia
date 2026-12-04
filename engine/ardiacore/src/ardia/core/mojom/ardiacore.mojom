@@ -6,6 +6,7 @@ interface ACRendererConfig {
 
 interface ACPageHost {
   Post(string kind, string json);
+  NotePageScript(int32 script_id);
 };
 
 interface ACPage {

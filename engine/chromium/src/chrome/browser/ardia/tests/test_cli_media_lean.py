@@ -8,6 +8,7 @@ import unittest
 TESTS = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS.parent
 STUBS = TESTS / "cli_media_lean"
+ARDIACORE = ROOT.parents[4] / "ardiacore" / "src"
 PRESENTATION_PATCH = ROOT.parents[4] / "patches" / "chromium-widget-presentation-callback.patch"
 SANITIZED = [
     "clang++",
@@ -65,6 +66,22 @@ class CliMediaLeanTests(unittest.TestCase):
             ],
             [STUBS, ROOT.parents[2]],
             "cli media lean scenarios passed",
+        )
+
+    def test_lean_mode_leases_respect_tab_and_frame_policy_under_sanitizers(self):
+        build_and_run(
+            self,
+            [ROOT / "ac_cli_lean_mode.cc", STUBS / "lean_mode_scenarios.cc"],
+            [STUBS, ROOT.parents[2]],
+            "lean mode scenarios passed",
+        )
+
+    def test_page_script_report_waits_for_commit_and_clears_on_release(self):
+        build_and_run(
+            self,
+            [STUBS / "page_script_report_scenarios.cc"],
+            [ARDIACORE],
+            "page script report scenarios passed",
         )
 
 

@@ -82,6 +82,8 @@ ardia_sources = [
 
 if (is_mac) {
   ardia_sources += [
+    "ac_cli_lean_mode.cc",
+    "ac_cli_lean_mode.h",
     "ac_external_apps.h",
     "ac_external_apps.mm",
     "ac_reauth.cc",

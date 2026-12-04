@@ -105,7 +105,7 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
   normal close, 5 s after the last connection ends (`state/automation/offscreen.ts`). `ac_cli_control`'s status
   counts commands by domain (`tokenCommands`), sent as `usage_counts.cli_cdp_commands_<domain>`.
 
-  Three methods on the token connection are answered by the engine and never reach a page's DevTools agent
+  Five methods on the token connection are answered by the engine and never reach a page's DevTools agent
   (`ac_cli_page_signals.cc`). Each is taken only on a session attached to a tab (a `page` or `tab` target), so it
   goes through the same inspection checks as that attach: the browser session, an iframe's session and a `targetId`
   parameter are refused, and each answer checks Chrome's DevTools availability policy for the tab again
@@ -124,6 +124,24 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
     typing and comparing `frameId` and `documentId` (a new document in the same frame gets a new id) detects a change:
     a mismatch means focus or the document moved. Matching samples don't prove nothing happened in between, since focus
     can leave and come back while the keys are delivered. A frame the policy won't let DevTools inspect is refused.
+  - `Ardia.pageScriptId {}` → `{scriptId}`: the V8 `scriptId` (as a string, or `null` when none is installed) of Ardia's
+    internal main-world `page_script.js` on the tab's primary main frame, reported by the renderer over
+    `ACPageHost::NotePageScript` after commit and post-prerender activation (and cleared when the main-world context is
+    released). The CLI uses it to ignore Ardia's own injected listeners during `DOMDebugger.getEventListeners` checks
+    without leaking anything into page JS. A main frame the policy won't let DevTools inspect is refused. macOS only
+    for now: other platforms return method-not-found until their renderer reports the id.
+  - `Ardia.setLeanMode {enabled}` → `{enabled}`: toggles per-tab lean mode (macOS; returns method-not-found on other
+    platforms so clients fall back) via a session-scoped RAII lease on the tab's `WebContents` (released automatically
+    when the session detaches, the token connection closes or its approval ends). While active,
+    `LeanURLLoaderFactory` blocks only `http`/`https` document image, font, audio, video and track subresources
+    (`kDocumentSubResource`, refreshed live on existing frames via `ArdiaUpdateSubresourceLoaderFactories`) before
+    they hit the network while leaving documents, scripts, stylesheets, fetch/XHR and `data:`/`blob:`/`file:` images
+    untouched. Service Worker subresource fetches (`kServiceWorkerSubResource`) bypass the document factory. Enabling
+    checks Chrome's DevTools policy on the tab and main frame, every blocked request checks the tab's and the
+    requesting frame's policy again (an iframe the administrator keeps from DevTools loads as usual), and a policy
+    change that refuses the tab ends every lease on it at once; releasing a session's lease (`enabled: false`) is allowed
+    even after navigating to a non-inspectable URL, and the reply reports the tab's effective lean state across active
+    session leases.
   - `Ardia.hitTest {x, y, backendNodeId?}` → `{hit, occluded?, blockedBy?, targetInOtherFrame?, hasClickListener,
     listener?, delegated, delegatedTo?, ancestorsChecked}`: hit-tests a point in CSS pixels from the viewport's top left
     in paint order (the node a real click there reaches), says whether `backendNodeId` is that node or holds it (first checking Chrome's DevTools policy for every frame the

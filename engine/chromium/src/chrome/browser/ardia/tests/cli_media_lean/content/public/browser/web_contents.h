@@ -33,6 +33,11 @@ struct UnguessableToken {
 namespace content {
 
 class RenderProcessHost {};
+class WebContents;
+
+struct GlobalRenderFrameHostId {
+  uint64_t value = 0;
+};
 
 class RenderWidgetHost {
  public:
@@ -55,6 +60,16 @@ class RenderWidgetHost {
 class RenderFrameHost {
  public:
   enum class FrameIterationAction { kContinue, kSkipChildren, kStop };
+  RenderFrameHost() : global_id_(++NextGlobalId()) { Live()[global_id_] = this; }
+  ~RenderFrameHost() { Live().erase(global_id_); }
+  RenderFrameHost(const RenderFrameHost&) = delete;
+  RenderFrameHost& operator=(const RenderFrameHost&) = delete;
+  static RenderFrameHost* FromID(GlobalRenderFrameHostId id) {
+    auto it = Live().find(id.value);
+    return it == Live().end() ? nullptr : it->second;
+  }
+  GlobalRenderFrameHostId GetGlobalId() const { return {global_id_}; }
+  WebContents* contents = nullptr;
   std::string token;
   RenderFrameHost* parent = nullptr;
   bool live = true;
@@ -82,6 +97,15 @@ class RenderFrameHost {
     }
   }
  private:
+  static uint64_t& NextGlobalId() {
+    static uint64_t next = 0;
+    return next;
+  }
+  static std::map<uint64_t, RenderFrameHost*>& Live() {
+    static std::map<uint64_t, RenderFrameHost*> live;
+    return live;
+  }
+  uint64_t global_id_;
   template <typename Fn>
   static FrameIterationAction Visit(RenderFrameHost* node, Fn&& fn) {
     FrameIterationAction act = fn(node);
@@ -190,6 +214,9 @@ class WebContents {
     user_data.clear();
   }
 
+  static WebContents* FromRenderFrameHost(RenderFrameHost* frame) {
+    return frame ? frame->contents : nullptr;
+  }
   RenderFrameHost* GetPrimaryMainFrame() { return main_frame; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
   bool IsBeingDestroyed() const { return destroyed; }
@@ -274,8 +301,9 @@ inline void WebContents::NotifyVisibilityChanged(Visibility next) {
 template <typename T>
 class WebContentsUserData : public UserDataHolder {
  public:
-  explicit WebContentsUserData(WebContents&) {}
+  explicit WebContentsUserData(WebContents& contents) : contents_(&contents) {}
   WebContentsUserData() = default;
+  WebContents& GetWebContents() { return *contents_; }
   static void CreateForWebContents(WebContents* contents) {
     if (!contents) return;
     auto key = std::type_index(typeid(T));
@@ -288,6 +316,9 @@ class WebContentsUserData : public UserDataHolder {
     auto it = contents->user_data.find(std::type_index(typeid(T)));
     return it == contents->user_data.end() ? nullptr : static_cast<T*>(it->second.get());
   }
+
+ private:
+  WebContents* contents_ = nullptr;
 };
 
 class HostZoomMap {
@@ -346,6 +377,12 @@ class DevToolsAgentHost {
 #define WEB_CONTENTS_USER_DATA_KEY_IMPL(Type) [[maybe_unused]] int Type::kUserDataKey = 0
 
 inline DevToolsAgentHost* ArdiaDevToolsAgentHostForId(const std::string&) { return nullptr; }
-inline void ArdiaUpdateSubresourceLoaderFactories(WebContents*) {}
+inline int& SubresourceLoaderRefreshes() {
+  static int refreshes = 0;
+  return refreshes;
+}
+inline void ArdiaUpdateSubresourceLoaderFactories(WebContents*) {
+  ++SubresourceLoaderRefreshes();
+}
 
 }

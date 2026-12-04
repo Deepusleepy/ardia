@@ -15,6 +15,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_session.h"
@@ -227,6 +228,16 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
   if (!Deliver(frame, kind, json)) {
     Hold(frame, kind, json);
   }
+}
+
+void PageChannel::NotePageScript(int32_t script_id) {
+  content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
+  if (frame.GetParentOrOuterDocument() ||
+      frame.IsInLifecycleState(
+          content::RenderFrameHost::LifecycleState::kPrerendering)) {
+    return;
+  }
+  ardia::SetDocumentPageScriptId(&frame, script_id);
 }
 
 bool PageChannel::Deliver(content::RenderFrameHost& frame,

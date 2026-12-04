@@ -19,6 +19,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_cdp.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_settle_internal.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
@@ -29,21 +30,10 @@
 namespace ardia {
 namespace {
 
-constexpr base::TimeDelta kTick = base::Milliseconds(50);
 constexpr base::TimeDelta kIdleCap = base::Milliseconds(2000);
 constexpr base::TimeDelta kFrameCap = base::Milliseconds(1000);
-constexpr char kIdleScript[] =
-    "new Promise(r=>requestIdleCallback(d=>r(d.didTimeout),{timeout:1000}))";
-
-struct SettleArgs {
-  std::string owner;
-  base::TimeDelta timeout = base::Seconds(10);
-  base::TimeDelta quiet = base::Milliseconds(500);
-  base::TimeDelta long_request = base::Seconds(10);
-  int max_inflight = 0;
-  bool idle = true;
-  bool frame = true;
-};
+constexpr base::TimeDelta kRetryBackoff = base::Milliseconds(16);
+constexpr base::TimeDelta kLoadingPoll = base::Milliseconds(150);
 
 class SettleOp : public content::WebContentsObserver {
  public:
@@ -57,6 +47,9 @@ class SettleOp : public content::WebContentsObserver {
     if (navigation->IsSameDocument()) {
       return;
     }
+    if (navigation->IsInPrimaryMainFrame()) {
+      InvalidateWorld();
+    }
     navigations_.insert(navigation->GetNavigationId());
     ++navigations_seen_;
     Restart();
@@ -65,9 +58,25 @@ class SettleOp : public content::WebContentsObserver {
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     navigations_.erase(navigation->GetNavigationId());
     if (navigation->HasCommitted()) {
+      if (!navigation->IsSameDocument() && navigation->IsInPrimaryMainFrame()) {
+        InvalidateWorld();
+        PolicyChanged();
+        if (finished_) {
+          return;
+        }
+        return Restart();
+      }
       PolicyChanged();
+      if (finished_) {
+        return;
+      }
     }
+    ScheduleQuiet();
   }
+
+  void DidStartLoading() override { Restart(); }
+
+  void DidStopLoading() override { ScheduleQuiet(); }
 
   void WebContentsDestroyed() override { Fail("the tab closed"); }
 
@@ -118,15 +127,60 @@ class SettleOp : public content::WebContentsObserver {
     }
     cdp_->SetEventSink(
         base::BindRepeating(&SettleOp::Event, weak_factory_.GetWeakPtr()));
-    cdp_->Send("Target.setAutoAttach",
-               base::DictValue()
-                   .Set("autoAttach", true)
-                   .Set("waitForDebuggerOnStart", false)
-                   .Set("flatten", true),
+    cdp_->Send("Target.setAutoAttach", SettleAutoAttachParams(),
                base::DoNothingAs<void(CdpResult)>());
     cdp_->Send("Network.enable", base::DictValue(),
                base::BindOnce(&SettleOp::NetworkOn,
                               weak_factory_.GetWeakPtr()));
+    if (args_.idle && !contents->IsLoading()) {
+      const std::string frame_token = PrimaryFrameToken();
+      if (!frame_token.empty()) {
+        warming_world_ = true;
+        cdp_->Send(
+            "Page.createIsolatedWorld", SettleWorldParams(frame_token),
+            base::BindOnce(&SettleOp::WarmedWorld, weak_factory_.GetWeakPtr(),
+                           world_epoch_, frame_token),
+            {}, kIdleCap);
+      }
+    }
+  }
+
+  std::string PrimaryFrameToken() const {
+    content::RenderFrameHost* main = web_contents()->GetPrimaryMainFrame();
+    return main ? main->GetDevToolsFrameToken().ToString() : std::string();
+  }
+
+  void InvalidateWorld() {
+    ++world_epoch_;
+    idle_context_.reset();
+    idle_frame_token_.clear();
+    warming_world_ = false;
+    waiting_warm_world_ = false;
+  }
+
+  void WarmedWorld(uint64_t epoch, std::string frame_token, CdpResult result) {
+    if (finished_ || epoch != world_epoch_) {
+      return;
+    }
+    warming_world_ = false;
+    std::optional<int> context =
+        result.has_value() ? result->FindInt("executionContextId")
+                           : std::nullopt;
+    if (context) {
+      idle_context_ = *context;
+      idle_frame_token_ = std::move(frame_token);
+    }
+    if (!waiting_warm_world_) {
+      return;
+    }
+    waiting_warm_world_ = false;
+    if (phase_ != Phase::kIdle || warm_attempt_ != attempt_) {
+      return;
+    }
+    if (!context) {
+      return RequestFreshWorld(attempt_, idle_began_);
+    }
+    EvalIdle(attempt_, idle_began_, *context, true);
   }
 
   void PolicyChanged() {
@@ -139,16 +193,19 @@ class SettleOp : public content::WebContentsObserver {
     if (!result.has_value()) {
       network_unavailable_ = true;
     }
-    ticker_.Start(FROM_HERE, kTick,
-                  base::BindRepeating(&SettleOp::Tick,
-                                      weak_factory_.GetWeakPtr()));
-    Tick();
+    network_ready_ = true;
+    ScheduleQuiet();
   }
 
   void Event(const std::string& method,
              base::DictValue params,
              const std::string& session,
              size_t bytes) {
+    if (finished_) {
+      return;
+    }
+    const bool dropped = DrainDropped();
+    bool retried = dropped ? ResetToQuiet() : false;
     if (method == "Target.attachedToTarget") {
       const std::string* child = params.FindString("sessionId");
       const base::DictValue* info = params.FindDict("targetInfo");
@@ -163,88 +220,139 @@ class SettleOp : public content::WebContentsObserver {
         cdp_->Send("Network.enable", base::DictValue(),
                    base::DoNothingAs<void(CdpResult)>(), *child);
       }
+      if (dropped) {
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+      }
       return;
     }
     const std::string* request = params.FindString("requestId");
     if (!request) {
+      if (dropped) {
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+      }
       return;
     }
     const std::string key = base::StrCat({session, ":", *request});
     if (method == "Network.requestWillBeSent") {
       const std::string* type = params.FindString("type");
       if (type && (*type == "EventSource" || *type == "WebSocket")) {
+        if (dropped) {
+          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+        }
         return;
       }
       if (!inflight_.contains(key)) {
         ++requests_seen_;
         inflight_[key] = base::TimeTicks::Now();
-        Restart();
+        if (!dropped && phase_ == Phase::kQuiet && !quiet_since_ &&
+            quiet_timer_.IsRunning()) {
+          return;
+        }
+        if (ResetToQuiet()) {
+          retried = true;
+        }
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+        return;
+      }
+      if (dropped) {
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
       }
     } else if (method == "Network.loadingFinished" ||
                method == "Network.loadingFailed") {
       if (!inflight_.erase(key)) {
-        Restart();
-      }
-    }
-  }
-
-  int CountedInflight(int* long_lived) {
-    const base::TimeTicks now = base::TimeTicks::Now();
-    int counted = 0;
-    *long_lived = 0;
-    for (const auto& [key, since] : inflight_) {
-      if (now - since >= args_.long_request) {
-        ++*long_lived;
+        if (ResetToQuiet()) {
+          retried = true;
+        }
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
       } else {
-        ++counted;
+        const bool still_busy =
+            !dropped && phase_ == Phase::kQuiet && !quiet_since_ &&
+            quiet_timer_.IsRunning() &&
+            static_cast<int>(inflight_.size()) > args_.max_inflight &&
+            (base::TimeTicks::Now() - started_) < args_.long_request;
+        if (!still_busy) {
+          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+        }
       }
+    } else if (dropped) {
+      ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
     }
-    return counted;
   }
 
-  bool Quiet() {
+  int CountedInflight(int* long_lived,
+                      std::optional<base::TimeTicks>* next_expiry = nullptr) {
+    return CountSettleInflight(inflight_, args_.long_request, long_lived,
+                               next_expiry);
+  }
+
+  bool Quiet(std::optional<base::TimeTicks>* next_expiry = nullptr) {
     int long_lived = 0;
-    return navigations_.empty() && !web_contents()->IsLoading() &&
-           CountedInflight(&long_lived) <= args_.max_inflight;
+    const bool loading = !navigations_.empty() || web_contents()->IsLoading();
+    const int active = CountedInflight(&long_lived, loading ? nullptr : next_expiry);
+    return !loading && active <= args_.max_inflight;
   }
 
-  void Tick() {
-    if (finished_) {
+  bool ResetToQuiet() {
+    quiet_since_.reset();
+    quiet_timer_.Stop();
+    waiting_warm_world_ = false;
+    if (phase_ == Phase::kQuiet) {
+      return false;
+    }
+    ++attempt_;
+    ++loops_;
+    phase_ = Phase::kQuiet;
+    frame_timer_.Stop();
+    return true;
+  }
+
+  void ScheduleQuiet(base::TimeDelta min_delay = base::TimeDelta()) {
+    if (finished_ || !network_ready_) {
       return;
     }
     if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
       return Fail(*refused);
     }
     if (DrainDropped()) {
-      Restart();
+      ResetToQuiet();
     }
     if (phase_ != Phase::kQuiet) {
       return;
     }
     const base::TimeTicks now = base::TimeTicks::Now();
-    if (!Quiet()) {
+    std::optional<base::TimeTicks> next_expiry;
+    if (!Quiet(&next_expiry)) {
       quiet_since_.reset();
+      const base::TimeDelta delay =
+          next_expiry ? std::max(min_delay, *next_expiry - now)
+                      : std::max(min_delay, kLoadingPoll);
+      quiet_timer_.Start(FROM_HERE, delay,
+                         base::BindOnce(&SettleOp::ScheduleQuiet,
+                                        weak_factory_.GetWeakPtr(),
+                                        base::TimeDelta()));
       return;
     }
     if (!quiet_since_) {
       quiet_since_ = now;
     }
-    if (now - *quiet_since_ < args_.quiet) {
+    const base::TimeDelta elapsed = now - *quiet_since_;
+    const base::TimeDelta remaining =
+        std::max(min_delay, args_.quiet - elapsed);
+    if (remaining <= base::TimeDelta()) {
+      quiet_timer_.Stop();
+      quiet_at_ = now - started_;
+      StartIdle();
       return;
     }
-    quiet_at_ = now - started_;
-    StartIdle();
+    quiet_timer_.Start(FROM_HERE, remaining,
+                       base::BindOnce(&SettleOp::ScheduleQuiet,
+                                      weak_factory_.GetWeakPtr(),
+                                      base::TimeDelta()));
   }
 
   void Restart() {
-    quiet_since_.reset();
-    if (phase_ == Phase::kQuiet) {
-      return;
-    }
-    ++attempt_;
-    ++loops_;
-    phase_ = Phase::kQuiet;
-    frame_timer_.Stop();
+    const bool retried = ResetToQuiet();
+    ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
   }
 
   void StartIdle() {
@@ -254,46 +362,75 @@ class SettleOp : public content::WebContentsObserver {
     }
     phase_ = Phase::kIdle;
     const base::TimeTicks began = base::TimeTicks::Now();
+    const std::string frame_token = PrimaryFrameToken();
+    if (idle_context_ && !frame_token.empty() &&
+        idle_frame_token_ == frame_token) {
+      return EvalIdle(attempt_, began, *idle_context_, true);
+    }
+    if (warming_world_) {
+      waiting_warm_world_ = true;
+      warm_attempt_ = attempt_;
+      idle_began_ = began;
+      return;
+    }
+    RequestFreshWorld(attempt_, began);
+  }
+
+  void RequestFreshWorld(int attempt, base::TimeTicks began) {
+    const std::string frame_token = PrimaryFrameToken();
     cdp_->Send(
-        "Page.createIsolatedWorld",
-        base::DictValue()
-            .Set("frameId", web_contents()
-                                ->GetPrimaryMainFrame()
-                                ->GetDevToolsFrameToken()
-                                .ToString())
-            .Set("worldName", "ardia-settle")
-            .Set("grantUniveralAccess", false),
+        "Page.createIsolatedWorld", SettleWorldParams(frame_token),
         base::BindOnce(&SettleOp::GotWorld, weak_factory_.GetWeakPtr(),
-                       attempt_, began),
+                       attempt, world_epoch_, frame_token, began),
         {}, kIdleCap);
   }
 
-  void GotWorld(int attempt, base::TimeTicks began, CdpResult result) {
-    if (attempt != attempt_ || phase_ != Phase::kIdle) {
+  void GotWorld(int attempt,
+                uint64_t epoch,
+                std::string frame_token,
+                base::TimeTicks began,
+                CdpResult result) {
+    if (finished_) {
       return;
     }
     std::optional<int> context =
         result.has_value() ? result->FindInt("executionContextId")
                            : std::nullopt;
+    if (context && epoch == world_epoch_) {
+      idle_context_ = *context;
+      idle_frame_token_ = std::move(frame_token);
+    }
+    if (attempt != attempt_ || phase_ != Phase::kIdle) {
+      return;
+    }
     if (!context) {
       idle_ = "unavailable";
       return Restart();
     }
-    cdp_->Send("Runtime.evaluate",
-               base::DictValue()
-                   .Set("expression", kIdleScript)
-                   .Set("contextId", *context)
-                   .Set("awaitPromise", true)
-                   .Set("returnByValue", true)
-                   .Set("silent", true),
+    EvalIdle(attempt, began, *context, false);
+  }
+
+  void EvalIdle(int attempt,
+                base::TimeTicks began,
+                int context,
+                bool from_cache) {
+    cdp_->Send("Runtime.evaluate", SettleIdleEvalParams(context),
                base::BindOnce(&SettleOp::Idled, weak_factory_.GetWeakPtr(),
-                              attempt, began),
+                              attempt, began, from_cache),
                {}, kIdleCap);
   }
 
-  void Idled(int attempt, base::TimeTicks began, CdpResult result) {
+  void Idled(int attempt,
+             base::TimeTicks began,
+             bool from_cache,
+             CdpResult result) {
     if (attempt != attempt_ || phase_ != Phase::kIdle) {
       return;
+    }
+    if (from_cache && !result.has_value() && result.error() != "timed out") {
+      idle_context_.reset();
+      idle_frame_token_.clear();
+      return RequestFreshWorld(attempt, began);
     }
     idle_ms_ += (base::TimeTicks::Now() - began).InMilliseconds();
     const base::DictValue* value =
@@ -365,39 +502,33 @@ class SettleOp : public content::WebContentsObserver {
     const int inflight = CountedInflight(&long_lived);
     const int64_t waited = (base::TimeTicks::Now() - started_).InMilliseconds();
     CliCounts().settle_ms += static_cast<uint64_t>(std::max<int64_t>(waited, 0));
-    base::DictValue out;
-    out.Set("settled", settled);
-    out.Set("waitedMs", static_cast<double>(waited));
+    SettleSummary summary;
+    summary.settled = settled;
+    summary.waited_ms = waited;
     if (!settled) {
-      out.Set("timedOut", true);
-      const char* reason = !navigations_.empty() || web_contents()->IsLoading()
+      summary.waiting_on = !navigations_.empty() || web_contents()->IsLoading()
                                ? "navigation"
                            : inflight > args_.max_inflight ? "network"
-                           : phase_ == Phase::kIdle       ? "idle"
-                           : phase_ == Phase::kFrame      ? "frame"
-                                                          : "quiet";
-      out.Set("waitingOn", reason);
+                           : phase_ == Phase::kIdle        ? "idle"
+                           : phase_ == Phase::kFrame       ? "frame"
+                                                           : "quiet";
     }
-    out.Set("navigations", base::DictValue()
-                               .Set("pending",
-                                    static_cast<int>(navigations_.size()))
-                               .Set("seen", navigations_seen_));
-    out.Set("network",
-            base::DictValue()
-                .Set("inflight", inflight)
-                .Set("longLived", long_lived)
-                .Set("seen", requests_seen_)
-                .Set("tracked", !network_unavailable_)
-                .Set("eventsDropped", static_cast<double>(events_dropped_)));
-    out.Set("idle", idle_);
-    out.Set("frame", frame_);
-    out.Set("loops", loops_);
+    summary.pending_navigations = static_cast<int>(navigations_.size());
+    summary.navigations_seen = navigations_seen_;
+    summary.inflight = inflight;
+    summary.long_lived = long_lived;
+    summary.requests_seen = requests_seen_;
+    summary.network_tracked = !network_unavailable_;
+    summary.events_dropped = events_dropped_;
+    summary.idle = idle_;
+    summary.frame = frame_;
+    summary.loops = loops_;
     if (quiet_at_) {
-      out.Set("quietAtMs", static_cast<double>(quiet_at_->InMilliseconds()));
+      summary.quiet_at_ms = quiet_at_->InMilliseconds();
     }
-    out.Set("idleMs", static_cast<double>(idle_ms_));
-    out.Set("frameMs", static_cast<double>(frame_ms_));
-    Finish(std::move(out));
+    summary.idle_ms = idle_ms_;
+    summary.frame_ms = frame_ms_;
+    Finish(BuildSettleDict(summary));
   }
 
   void Fail(const std::string& why) { Finish(base::unexpected(why)); }
@@ -408,7 +539,7 @@ class SettleOp : public content::WebContentsObserver {
     }
     finished_ = true;
     deadline_.Stop();
-    ticker_.Stop();
+    quiet_timer_.Stop();
     frame_timer_.Stop();
     drawing_.RunAndReset();
     Observe(nullptr);
@@ -440,59 +571,30 @@ class SettleOp : public content::WebContentsObserver {
   int loops_ = 0;
   std::map<std::string, base::TimeTicks> inflight_;
   int requests_seen_ = 0;
+  bool network_ready_ = false;
   bool network_unavailable_ = false;
   std::string idle_ = "pending";
   std::string frame_ = "pending";
   int64_t idle_ms_ = 0;
   int64_t frame_ms_ = 0;
+  uint64_t world_epoch_ = 1;
+  std::optional<int> idle_context_;
+  std::string idle_frame_token_;
+  bool warming_world_ = false;
+  bool waiting_warm_world_ = false;
+  int warm_attempt_ = 0;
+  base::TimeTicks idle_began_;
   std::unique_ptr<CdpSession> cdp_;
   base::OneShotTimer deadline_;
   base::OneShotTimer frame_timer_;
-  base::RepeatingTimer ticker_;
+  base::OneShotTimer quiet_timer_;
   base::WeakPtrFactory<SettleOp> weak_factory_{this};
 };
 
 }
+
+void StartSettleOp(content::WebContents* contents, SettleArgs args, Reply out) {
+  SettleOp::Start(contents, std::move(args), std::move(out));
 }
 
-AC_ARGS_CALL(ac_cli_wait_settled) {
-  ardia::Reply out = call.TakeReply();
-  std::optional<int> tab = call.args().FindInt("tab");
-  content::WebContents* contents = tab ? ardia::TabWithId(*tab) : nullptr;
-  if (!contents || contents->IsBeingDestroyed()) {
-    return out.Error("no such tab");
-  }
-  ardia::SettleArgs args;
-  args.owner = call.String("owner");
-  if (!args.owner.empty() && !ardia::ValidCliOwner(args.owner)) {
-    return out.Error("bad owner");
-  }
-  const auto read_ms = [&](const char* key, int low, int high,
-                           base::TimeDelta* into) {
-    std::optional<int> ms = call.args().FindInt(key);
-    if (!ms) {
-      return true;
-    }
-    if (*ms < low || *ms > high) {
-      return false;
-    }
-    *into = base::Milliseconds(*ms);
-    return true;
-  };
-  if (!read_ms("timeoutMs", 100, 60000, &args.timeout) ||
-      !read_ms("quietMs", 0, 5000, &args.quiet) ||
-      !read_ms("longRequestMs", 500, 60000, &args.long_request)) {
-    return out.Error(
-        "timeoutMs must be 100 to 60000, quietMs 0 to 5000 and longRequestMs "
-        "500 to 60000");
-  }
-  if (std::optional<int> inflight = call.args().FindInt("maxInflight")) {
-    if (*inflight < 0 || *inflight > 16) {
-      return out.Error("maxInflight must be 0 to 16");
-    }
-    args.max_inflight = *inflight;
-  }
-  args.idle = call.Bool("idle", true);
-  args.frame = call.Bool("frame", true);
-  ardia::SettleOp::Start(contents, std::move(args), std::move(out));
 }

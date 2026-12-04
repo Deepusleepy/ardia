@@ -41,6 +41,8 @@ struct TabOpArgs {
 
 void StartTabOp(content::WebContents* contents, TabOpArgs args, Reply out);
 
+void ReleaseAllPooledTabProbes();
+
 struct SnapshotRender {
   int scope = 0;
   size_t max_refs = 400;

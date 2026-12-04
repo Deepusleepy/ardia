@@ -51,6 +51,10 @@ struct EngineCliCounts {
   uint64_t cancelled = 0;
   uint64_t clicks_unverified = 0;
   uint64_t refused = 0;
+  uint64_t probes_reused = 0;
+  uint64_t probes_missed = 0;
+  uint64_t quick_rechecks = 0;
+  uint64_t quick_recheck_fallbacks = 0;
 };
 
 EngineCliCounts& CliCounts();

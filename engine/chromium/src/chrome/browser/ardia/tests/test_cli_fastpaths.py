@@ -58,6 +58,23 @@ class CliFastpathsTests(unittest.TestCase):
             "cdp session fastpaths passed",
         )
 
+    def test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths(self):
+        self.run_scenarios(
+            [
+                ROOT / "ac_cli_page_model.cc",
+                ROOT / "ac_cli_page_reader.cc",
+                ROOT / "ac_cli_hit_tester.cc",
+                ROOT / "ac_cli_hit_probe.cc",
+                ROOT / "ac_cli_tab_ops.cc",
+                ROOT / "ac_cli_tab_ops_click.cc",
+                ROOT / "ac_cli_tab_probe_cache.cc",
+                ROOT / "ac_cli_settle.cc",
+                ROOT / "ac_cli_settle_calls.cc",
+                STUBS / "scenarios.cc",
+            ],
+            "cli fastpaths scenarios passed",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

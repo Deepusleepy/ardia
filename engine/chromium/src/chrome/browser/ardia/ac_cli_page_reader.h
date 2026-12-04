@@ -18,6 +18,7 @@
 #include "chrome/browser/ardia/ac_cli_page_model.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/gfx/geometry/size_f.h"
+#include "ui/gfx/geometry/vector2d_f.h"
 
 namespace content {
 class NavigationHandle;
@@ -41,6 +42,7 @@ class PageReader : public content::WebContentsObserver {
   ~PageReader() override;
 
   void Read(Done done);
+  void NotifySessionAttached();
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
 
@@ -54,8 +56,9 @@ class PageReader : public content::WebContentsObserver {
   };
 
   bool Plan();
+  bool RefreshSessions();
   void WaitForSessions();
-  void ReadMetrics();
+  void BeginRead();
   void GotMetrics(CdpResult result);
   void Step();
   void GotSnapshot(std::string session, CdpResult result);
@@ -78,9 +81,12 @@ class PageReader : public content::WebContentsObserver {
   std::set<std::string> planned_tokens_;
   std::set<std::string> stale_tokens_;
   gfx::SizeF viewport_;
+  gfx::Vector2dF main_scroll_;
+  bool metrics_ok_ = false;
   int waiting_ = 0;
   int phase_ = 0;
   int session_polls_ = 0;
+  bool waiting_sessions_ = false;
   base::OneShotTimer poll_;
   base::WeakPtrFactory<PageReader> weak_factory_{this};
 };

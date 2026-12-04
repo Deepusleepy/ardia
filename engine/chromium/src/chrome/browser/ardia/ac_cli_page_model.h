@@ -64,6 +64,7 @@ struct PageModel {
   std::vector<AxFrame> frames;
   double scale = 1.0;
   gfx::SizeF viewport;
+  gfx::Vector2dF main_scroll;
   int focus = -1;
   int modal = -1;
   bool frames_truncated = false;

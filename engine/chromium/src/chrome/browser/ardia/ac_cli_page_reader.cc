@@ -125,7 +125,7 @@ bool PageReader::Plan() {
   return !planned_.empty();
 }
 
-void PageReader::WaitForSessions() {
+bool PageReader::RefreshSessions() {
   const std::string& main_token = planned_[0].token;
   bool missing = false;
   for (Planned& planned : planned_) {
@@ -137,49 +137,76 @@ void PageReader::WaitForSessions() {
     planned.session = planned.reachable ? found->second : std::string();
     missing = missing || !planned.reachable;
   }
-  if (missing && ++session_polls_ <= kMaxSessionPolls) {
+  return !missing;
+}
+
+void PageReader::NotifySessionAttached() {
+  if (!waiting_sessions_ || !done_) {
+    return;
+  }
+  if (!RefreshSessions()) {
+    return;
+  }
+  waiting_sessions_ = false;
+  poll_.Stop();
+  BeginRead();
+}
+
+void PageReader::WaitForSessions() {
+  if (!RefreshSessions() && ++session_polls_ <= kMaxSessionPolls) {
+    waiting_sessions_ = true;
     poll_.Start(FROM_HERE, kSessionPoll,
                 base::BindOnce(&PageReader::WaitForSessions,
                                weak_factory_.GetWeakPtr()));
     return;
   }
-  ReadMetrics();
+  waiting_sessions_ = false;
+  BeginRead();
 }
 
-void PageReader::ReadMetrics() {
-  probe_->Send("Page.getLayoutMetrics", base::DictValue(),
-               base::BindOnce(&PageReader::GotMetrics,
-                              weak_factory_.GetWeakPtr()));
+void PageReader::BeginRead() {
+  frames_.clear();
+  frames_.resize(planned_.size());
+  metrics_ok_ = false;
+  main_scroll_ = gfx::Vector2dF();
+  phase_ = 0;
+  waiting_ = 0;
+  Step();
 }
 
 void PageReader::GotMetrics(CdpResult result) {
+  --waiting_;
   const base::DictValue* visual =
       result.has_value() ? result->FindDict("cssVisualViewport") : nullptr;
-  if (!visual) {
-    return Fail("the page's viewport couldn't be read");
+  if (visual) {
+    metrics_ok_ = true;
+    viewport_ = gfx::SizeF(visual->FindDouble("clientWidth").value_or(0),
+                           visual->FindDouble("clientHeight").value_or(0));
+    main_scroll_ = gfx::Vector2dF(visual->FindDouble("pageX").value_or(0),
+                                  visual->FindDouble("pageY").value_or(0));
   }
-  viewport_ = gfx::SizeF(visual->FindDouble("clientWidth").value_or(0),
-                         visual->FindDouble("clientHeight").value_or(0));
-  frames_.clear();
-  frames_.resize(planned_.size());
-  phase_ = 0;
   Step();
 }
 
 void PageReader::Step() {
-  if (waiting_ > 0) {
+  if (!done_ || waiting_ > 0) {
     return;
   }
   switch (phase_++) {
     case 0: {
+      ++waiting_;
+      ++waiting_;
+      probe_->Send("Page.getLayoutMetrics", base::DictValue(),
+                   base::BindOnce(&PageReader::GotMetrics,
+                                  weak_factory_.GetWeakPtr()));
       std::set<std::string> sessions;
       for (const Planned& planned : planned_) {
         if (planned.reachable) {
           sessions.insert(planned.session);
         }
       }
-      waiting_ = static_cast<int>(sessions.size());
       for (const std::string& session : sessions) {
+        ++waiting_;
         probe_->Send("DOMSnapshot.captureSnapshot",
                      base::DictValue()
                          .Set("computedStyles", base::ListValue())
@@ -188,9 +215,6 @@ void PageReader::Step() {
                                     weak_factory_.GetWeakPtr(), session),
                      session);
       }
-      break;
-    }
-    case 1: {
       for (size_t i = 0; i < planned_.size(); ++i) {
         if (!planned_[i].reachable) {
           continue;
@@ -202,9 +226,6 @@ void PageReader::Step() {
                                     weak_factory_.GetWeakPtr(), i),
                      planned_[i].session);
       }
-      break;
-    }
-    case 2: {
       for (size_t i = 1; i < planned_.size(); ++i) {
         const int parent = planned_[i].parent;
         if (!planned_[i].reachable || parent < 0 ||
@@ -218,9 +239,13 @@ void PageReader::Step() {
                                     weak_factory_.GetWeakPtr(), i),
                      planned_[parent].session);
       }
+      --waiting_;
       break;
     }
-    case 3: {
+    case 1: {
+      if (!metrics_ok_) {
+        return Fail("the page's viewport couldn't be read");
+      }
       std::set<std::string> unresolved;
       for (size_t i = 1; i < planned_.size(); ++i) {
         const int parent = planned_[i].parent;
@@ -229,6 +254,7 @@ void PageReader::Step() {
         }
       }
       if (!unresolved.empty()) {
+        ++waiting_;
         for (const auto& [session, owners] : owners_by_session_) {
           if (!unresolved.contains(session)) {
             continue;
@@ -243,6 +269,7 @@ void PageReader::Step() {
                          session);
           }
         }
+        --waiting_;
       }
       break;
     }
@@ -320,22 +347,13 @@ void PageReader::GotSnapshot(std::string session, CdpResult result) {
         }
       }
     }
-    std::map<int, size_t> node_of;
-    for (size_t i = 0; i < ids->size(); ++i) {
-      if ((*ids)[i].is_int()) {
-        node_of.emplace((*ids)[i].GetInt(), i);
-      }
-    }
-    const auto id_index = [&](int id) {
-      auto found = node_of.find(id);
-      return found == node_of.end() ? ids->size() : found->second;
-    };
     const base::ListValue* layout_nodes =
         layout ? layout->FindList("nodeIndex") : nullptr;
     const base::ListValue* bounds = layout ? layout->FindList("bounds") : nullptr;
     const base::ListValue* client = layout ? layout->FindList("clientRects") : nullptr;
     for (size_t k = 0; layout_nodes && k < layout_nodes->size(); ++k) {
-      const int id = id_at((*layout_nodes)[k]);
+      const base::Value& raw_index = (*layout_nodes)[k];
+      const int id = id_at(raw_index);
       std::optional<gfx::RectF> rect = RectAt(bounds, k);
       if (id <= 0 || !rect) {
         continue;
@@ -347,9 +365,11 @@ void PageReader::GotSnapshot(std::string session, CdpResult result) {
       if (std::optional<gfx::RectF> inner = RectAt(client, k)) {
         read.client.emplace(id, *inner);
       }
-      if (read.frame_size.IsEmpty() && names &&
-          static_cast<size_t>(id_index(id)) < names->size()) {
-        const std::string* name = StringAt(*strings, &(*names)[id_index(id)]);
+      if (read.frame_size.IsEmpty() && names && raw_index.is_int() &&
+          raw_index.GetInt() >= 0 &&
+          static_cast<size_t>(raw_index.GetInt()) < names->size()) {
+        const std::string* name =
+            StringAt(*strings, &(*names)[static_cast<size_t>(raw_index.GetInt())]);
         if (name && *name == "#document") {
           read.frame_size = rect->size();
         }
@@ -429,6 +449,7 @@ void PageReader::Finish() {
     model->frames[i].session = planned_[i].session;
     model->frames[i].reachable = planned_[i].reachable;
   }
+  model->main_scroll = main_scroll_;
   model->frames_truncated = model->frames_truncated || truncated_;
   std::move(done_).Run(std::move(*model));
 }

@@ -20,11 +20,29 @@ FrameHitTester::FrameHitTester() = default;
 FrameHitTester::~FrameHitTester() = default;
 
 void FrameHitTester::Use(CdpSession* probe, const PageModel* model) {
-  if (probe_ != probe || model_ != model) {
-    scrolls_.clear();
-  }
+  const bool changed = probe_ != probe || model_ != model;
   probe_ = probe;
   model_ = model;
+  if (changed) {
+    ForgetScroll();
+  }
+}
+
+void FrameHitTester::ForgetScroll() {
+  ++generation_;
+  scrolls_.clear();
+  auto dropped = std::move(pending_metrics_);
+  pending_metrics_.clear();
+  for (auto& [session, waiters] : dropped) {
+    for (PendingHit& waiter : waiters) {
+      std::move(waiter.done).Run(-1);
+    }
+  }
+}
+
+void FrameHitTester::SeedScroll(const std::string& session,
+                                gfx::Vector2dF scroll) {
+  scrolls_[session] = scroll;
 }
 
 void FrameHitTester::HitAt(gfx::PointF global, HitDone done) {
@@ -40,17 +58,24 @@ void FrameHitTester::HitIn(int frame, gfx::PointF global, int depth, HitDone don
   if (scroll != scrolls_.end()) {
     return Locate(frame, global, depth, scroll->second, std::move(done));
   }
+  auto& waiters = pending_metrics_[session];
+  const bool first = waiters.empty();
+  waiters.push_back({frame, global, depth, std::move(done)});
+  if (!first) {
+    return;
+  }
   probe_->Send("Page.getLayoutMetrics", base::DictValue(),
                base::BindOnce(&FrameHitTester::GotMetrics, weak_factory_.GetWeakPtr(),
-                              frame, global, depth, std::move(done)),
+                              generation_, session),
                session);
 }
 
-void FrameHitTester::GotMetrics(int frame,
-                gfx::PointF global,
-                int depth,
-                HitDone done,
-                CdpResult result) {
+void FrameHitTester::GotMetrics(uint64_t generation,
+                                std::string session,
+                                CdpResult result) {
+  if (generation != generation_) {
+    return;
+  }
   gfx::Vector2dF scroll;
   if (result.has_value()) {
     if (const base::DictValue* visual =
@@ -59,8 +84,22 @@ void FrameHitTester::GotMetrics(int frame,
       scroll.set_y(visual->FindDouble("pageY").value_or(0));
     }
   }
-  scrolls_[model_->frames[frame].session] = scroll;
-  Locate(frame, global, depth, scroll, std::move(done));
+  scrolls_[session] = scroll;
+  auto it = pending_metrics_.find(session);
+  if (it == pending_metrics_.end()) {
+    return;
+  }
+  std::vector<PendingHit> waiters = std::move(it->second);
+  pending_metrics_.erase(it);
+  auto self = weak_factory_.GetWeakPtr();
+  for (PendingHit& waiter : waiters) {
+    if (!self || generation != generation_) {
+      std::move(waiter.done).Run(-1);
+      continue;
+    }
+    Locate(waiter.frame, waiter.global, waiter.depth, scroll,
+           std::move(waiter.done));
+  }
 }
 
 void FrameHitTester::Locate(int frame,
@@ -86,16 +125,17 @@ void FrameHitTester::Locate(int frame,
                    .Set("includeUserAgentShadowDOM", false)
                    .Set("ignorePointerEventsNone", false),
                base::BindOnce(&FrameHitTester::Located, weak_factory_.GetWeakPtr(),
-                              frame, global, depth, std::move(done)),
+                              generation_, frame, global, depth, std::move(done)),
                model_->frames[frame].session);
 }
 
-void FrameHitTester::Located(int frame,
+void FrameHitTester::Located(uint64_t generation,
+             int frame,
              gfx::PointF global,
              int depth,
              HitDone done,
              CdpResult result) {
-  if (!result.has_value()) {
+  if (generation != generation_ || !probe_ || !model_ || !result.has_value()) {
     return std::move(done).Run(-1);
   }
   std::optional<int> node = result->FindInt("backendNodeId");

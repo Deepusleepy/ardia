@@ -1813,8 +1813,8 @@
    "checks": [
     "apps/browser/src/state/automation/socketEngineCli.ts#target",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_ops_calls.cc#ReadTarget",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_ops.cc#kOpDeadline",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_settle.cc#read_ms",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_ops_internal.h#kOpDeadline",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_settle_calls.cc#read_ms",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#ScreenshotOptionsFromArgs",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CancelCliOps",
     "apps/browser/src/state/automation/socketEngineCli.test.mjs#HOSTILE_VALUES",

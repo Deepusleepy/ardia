@@ -5,9 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <set>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include "base/strings/strcat.h"
@@ -82,16 +82,77 @@ std::string ValueText(const base::DictValue* holder, std::string_view key) {
   return std::string();
 }
 
-std::map<std::string, std::string> Properties(const base::DictValue& node) {
-  std::map<std::string, std::string> out;
+struct NodeProps {
+  std::string_view url;
+  bool editable = false;
+  bool disabled = false;
+  bool focused = false;
+  bool modal = false;
+  int checked = -1;
+  int expanded = -1;
+};
+
+bool PropIsTrue(const base::Value* value) {
+  if (!value) {
+    return false;
+  }
+  if (value->is_bool()) {
+    return value->GetBool();
+  }
+  return value->is_string() && value->GetString() == "true";
+}
+
+int PropTriState(const base::Value* value) {
+  if (!value) {
+    return -1;
+  }
+  if (value->is_bool()) {
+    return value->GetBool() ? 1 : 0;
+  }
+  if (value->is_string()) {
+    const std::string& text = value->GetString();
+    return text == "true" ? 1 : text == "false" ? 0 : text == "mixed" ? 2 : -1;
+  }
+  return -1;
+}
+
+NodeProps ReadNodeProps(const base::DictValue& node) {
+  NodeProps out;
+  bool has_checked = false;
+  int pressed = -1;
   if (const base::ListValue* list = node.FindList("properties")) {
     for (const base::Value& property : *list) {
       const base::DictValue* dict = property.GetIfDict();
       const std::string* name = dict ? dict->FindString("name") : nullptr;
-      if (name) {
-        out[*name] = ValueText(dict, "value");
+      if (!name) {
+        continue;
+      }
+      const base::DictValue* field = dict->FindDict("value");
+      const base::Value* val = field ? field->Find("value") : nullptr;
+      const std::string_view key = *name;
+      if (key == "editable") {
+        out.editable = true;
+      } else if (key == "disabled") {
+        out.disabled = PropIsTrue(val);
+      } else if (key == "focused") {
+        out.focused = PropIsTrue(val);
+      } else if (key == "modal") {
+        out.modal = PropIsTrue(val);
+      } else if (key == "expanded") {
+        out.expanded = PropIsTrue(val) ? 1 : 0;
+      } else if (key == "checked") {
+        has_checked = true;
+        out.checked = PropTriState(val);
+      } else if (key == "pressed") {
+        pressed = PropTriState(val);
+      } else if (key == "url") {
+        out.url = val && val->is_string() ? std::string_view(val->GetString())
+                                          : std::string_view();
       }
     }
+  }
+  if (!has_checked && pressed >= 0) {
+    out.checked = pressed;
   }
   return out;
 }
@@ -183,16 +244,19 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
   model.scale = scale > 0 ? scale : 1.0;
   model.viewport = viewport;
   struct FrameIndex {
-    std::map<std::string, const base::DictValue*> nodes;
+    std::unordered_map<std::string_view, const base::DictValue*> nodes;
     const base::DictValue* root = nullptr;
   };
   std::vector<FrameIndex> indexes(frames.size());
   std::map<std::pair<int, int>, int> owned;
+  size_t total_nodes = 0;
   for (size_t f = 0; f < frames.size(); ++f) {
     AxFrame frame;
     frame.token = frames[f].token;
     frame.parent = frames[f].parent;
     model.frames.push_back(frame);
+    indexes[f].nodes.reserve(frames[f].ax_nodes.size());
+    total_nodes += frames[f].ax_nodes.size();
     for (const base::Value& value : frames[f].ax_nodes) {
       const base::DictValue* node = value.GetIfDict();
       const std::string* id = node ? node->FindString("nodeId") : nullptr;
@@ -212,6 +276,7 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
     *error = "the page has no accessibility tree yet";
     return std::nullopt;
   }
+  model.items.reserve(std::min(total_nodes, kMaxItems));
   std::vector<const DocRead*> frame_docs(frames.size(), nullptr);
   std::vector<bool> skipped(frames.size(), false);
   for (size_t f = 0; f < frames.size(); ++f) {
@@ -220,12 +285,10 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
     }
     auto found = docs.find(model.frames[f].token);
     const DocRead* doc = found == docs.end() ? nullptr : &found->second;
-    const std::map<std::string, std::string> root_props =
-        Properties(*indexes[f].root);
-    auto url = root_props.find("url");
-    const bool ax_known = url != root_props.end() && !url->second.empty();
+    const NodeProps root_props = ReadNodeProps(*indexes[f].root);
+    const bool ax_known = !root_props.url.empty();
     const bool dom_known = doc && !doc->url.empty();
-    const bool same = ax_known && dom_known && url->second == doc->url;
+    const bool same = ax_known && dom_known && root_props.url == doc->url;
     if (f > 0 && !same) {
       skipped[f] = true;
       model.frames_truncated = true;
@@ -263,12 +326,10 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
     item.frame = at.frame;
     item.dom = node.FindInt("backendDOMNodeId").value_or(0);
     item.role = ValueText(&node, "role");
-    const std::map<std::string, std::string> early_props = Properties(node);
-    const std::map<std::string, std::string>& props = early_props;
+    const NodeProps props = ReadNodeProps(node);
     const bool unclassified =
         !doc || item.dom <= 0 || !doc->known.contains(item.dom);
-    const bool editable = In(kEditableRoles, item.role) ||
-                          early_props.contains("editable");
+    const bool editable = In(kEditableRoles, item.role) || props.editable;
     const bool sensitive =
         (doc && item.dom > 0 && doc->sensitive.contains(item.dom)) ||
         (unclassified && editable);
@@ -293,18 +354,12 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
     item.visible.Intersect(clips[at.frame]);
     item.offscreen = item.visible.IsEmpty();
     item.hidden = node.FindBool("ignored").value_or(false) || at.secret;
-    item.disabled = props.contains("disabled") && props.at("disabled") == "true";
-    item.focused = props.contains("focused") && props.at("focused") == "true";
-    const std::string checked = props.contains("checked") ? props.at("checked")
-                                : props.contains("pressed") ? props.at("pressed")
-                                                            : std::string();
-    item.checked = checked == "true" ? 1 : checked == "false" ? 0
-                   : checked == "mixed" ? 2 : -1;
-    if (props.contains("expanded")) {
-      item.expanded = props.at("expanded") == "true" ? 1 : 0;
-    }
+    item.disabled = props.disabled;
+    item.focused = props.focused;
+    item.checked = props.checked;
+    item.expanded = props.expanded;
     item.modal = (item.role == "dialog" || item.role == "alertdialog") &&
-                 props.contains("modal") && props.at("modal") == "true";
+                 props.modal;
     const bool clickable = doc && item.dom > 0 && doc->clickable.contains(item.dom);
     const float area = item.box.width() * item.box.height();
     const bool large = area >= 0.5f * viewport.width() * viewport.height();
@@ -398,13 +453,21 @@ int BlockerOf(const PageModel& model, int hit, int target) {
   if (hit < 0 || target < 0 || model.IsAncestor(target, hit)) {
     return -1;
   }
-  std::set<int> chain;
+  std::vector<int> chain;
+  chain.reserve(32);
   for (int at = target; at >= 0; at = model.items[at].parent) {
-    chain.insert(at);
+    chain.push_back(at);
   }
+  const bool sorted = chain.size() > 16;
+  if (sorted) {
+    std::sort(chain.begin(), chain.end());
+  }
+  const auto in_chain = [&](int id) {
+    return sorted ? std::binary_search(chain.begin(), chain.end(), id)
+                  : std::find(chain.begin(), chain.end(), id) != chain.end();
+  };
   int last = hit;
-  for (int at = hit; at >= 0 && !chain.contains(at);
-       at = model.items[at].parent) {
+  for (int at = hit; at >= 0 && !in_chain(at); at = model.items[at].parent) {
     last = at;
   }
   return last;

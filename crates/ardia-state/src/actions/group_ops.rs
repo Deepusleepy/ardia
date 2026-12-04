@@ -700,6 +700,7 @@ impl Tx<'_> {
         }
         self.reorder_window(&window);
         self.activate(&made[0]);
+        self.reopened_into_emptied(&made[0]);
         self.out.group = Some(gid.clone());
         Ok(gid)
     }

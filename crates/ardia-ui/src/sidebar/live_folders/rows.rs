@@ -690,7 +690,7 @@ pub fn entry_anchor(
     }
 }
 
-pub fn place_live<T>(entries: Vec<(String, T)>, folders: &[(Folder, T)]) -> Vec<T>
+pub fn place_live<T>(entries: Vec<(String, T)>, folders: &[(Folder, T)]) -> (Vec<T>, usize)
 where
     T: Clone,
 {
@@ -719,8 +719,9 @@ where
         out.push(value);
         out.extend(at(Some(key.as_str())));
     }
+    let tail_from = out.len();
     out.extend(tail);
-    out
+    (out, tail_from)
 }
 
 #[cfg(test)]
@@ -736,7 +737,7 @@ mod place_tests {
         after_a.after = Some(Some("t:a".into()));
         let mut lost = folder(FolderKind::Documents);
         lost.after = Some(Some("t:gone".into()));
-        let order = place_live(
+        let (order, tail_from) = place_live(
             vec![("t:a".into(), "a"), ("t:b".into(), "b")],
             &[
                 (top, "top"),
@@ -746,5 +747,6 @@ mod place_tests {
             ],
         );
         assert_eq!(order, vec!["top", "a", "after-a", "b", "lost", "unset"]);
+        assert_eq!(tail_from, 4);
     }
 }

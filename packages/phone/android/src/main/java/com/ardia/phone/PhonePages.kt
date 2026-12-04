@@ -67,6 +67,7 @@ object PhonePages {
         private set
     private var notices: DownloadNotifications? = null
 
+    @Synchronized
     fun downloadNotices(context: Context): DownloadNotifications = notices ?: DownloadNotifications(context.applicationContext ?: context).also { notices = it }
     val fullscreen = FullscreenHost()
 

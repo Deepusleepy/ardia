@@ -1,15 +1,75 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use crate::scale::px;
+use ardia_engine::Rect;
 use ardia_state::omnibox::url::display_url;
 use ardia_state::tabs::Tab;
+use ardia_state::{TabId, WindowId};
 use gpui::{
-    AnyElement, FontWeight, IntoElement, NativeView, ParentElement, SharedString, Styled, div,
-    prelude::*, relative,
+    AnyElement, App, Bounds, FontWeight, IntoElement, NativeView, ParentElement, Pixels,
+    SharedString, Styled, Window, canvas, div, prelude::*, relative,
 };
 
 use crate::look::Palette;
 use crate::primitives::controls::spinner;
 use crate::primitives::favicon::render_favicon;
 use crate::window::chrome::{Chrome, tab_title};
+
+#[derive(Clone, Default)]
+pub(crate) struct PageSlots(Rc<RefCell<Vec<(TabId, Rect)>>>);
+
+impl PageSlots {
+    pub(crate) fn collect(
+        host: &Arc<dyn crate::UiHost>,
+        id: &WindowId,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Self> {
+        if !host.tracks_page_slots() {
+            return None;
+        }
+        let slots = Self::default();
+        let frames = slots.clone();
+        let host = Arc::clone(host);
+        let id = id.clone();
+        window.defer(cx, move |_, _| host.page_slots(id, frames.0.take()));
+        Some(slots)
+    }
+
+    pub(crate) fn measure(&self, tab: &TabId) -> impl IntoElement {
+        let slots = self.clone();
+        let tab = tab.clone();
+        canvas(
+            move |bounds, window, _| {
+                let bounds = bounds.intersect(&window.content_mask().bounds);
+                if let Some(frame) = device_frame(bounds, window.scale_factor()) {
+                    slots.0.borrow_mut().push((tab, frame));
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+fn device_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
+    let snap = |edge: Pixels| {
+        let scaled = f32::from(edge) * scale;
+        f64::from((scaled.abs() - 0.5).ceil().copysign(scaled))
+    };
+    let left = snap(bounds.left());
+    let top = snap(bounds.top());
+    let frame = Rect::new(
+        left,
+        top,
+        snap(bounds.right()) - left,
+        snap(bounds.bottom()) - top,
+    );
+    (frame.is_valid() && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotCorners {
@@ -126,13 +186,14 @@ pub fn page_area(
     }
 }
 
-pub fn web_slot(
+pub(crate) fn web_slot(
     c: &Chrome,
     tab: &Tab,
     page: Option<NativeView>,
     devtools: Option<NativeView>,
     devtools_layout: Option<ardia_engine::DevToolsLayout>,
     corners: SlotCorners,
+    slots: Option<&PageSlots>,
 ) -> AnyElement {
     if let Some(internal) = crate::pages::InternalPage::of(&tab.url)
         .and_then(|internal| crate::pages::internal_page(c, tab, &internal))
@@ -146,7 +207,17 @@ pub fn web_slot(
             .into_any_element();
     }
     let Some(page) = page else {
-        return placeholder(c, tab, corners);
+        let page = placeholder(c, tab, corners);
+        return if let Some(slots) = slots {
+            div()
+                .size_full()
+                .relative()
+                .child(page)
+                .child(slots.measure(&tab.id))
+                .into_any_element()
+        } else {
+            page
+        };
     };
     if let (Some(devtools), Some(layout)) = (&devtools, devtools_layout)
         && layout.devtools.width > 0.0
@@ -180,6 +251,7 @@ pub fn web_slot(
                     .top(gpui::px(pg.y as f32))
                     .w(gpui::px(pg.width as f32))
                     .h(gpui::px(pg.height as f32))
+                    .when_some(slots, |pane, slots| pane.child(slots.measure(&tab.id)))
                     .child(page),
             )
             .into_any_element();
@@ -190,7 +262,15 @@ pub fn web_slot(
         .rounded_t(px(corners.top))
         .rounded_b(px(corners.bottom))
         .overflow_hidden()
-        .child(div().flex_1().min_w_0().h_full().child(page))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .relative()
+                .when_some(slots, |pane, slots| pane.child(slots.measure(&tab.id)))
+                .child(page),
+        )
         .when_some(devtools, |this, devtools| {
             this.child(
                 div()
@@ -208,6 +288,136 @@ pub fn web_slot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_slots_snap_both_edges_at_fractional_dpi() {
+        let bounds = Bounds::from_corners(
+            gpui::point(gpui::px(1.0), gpui::px(17.0)),
+            gpui::point(gpui::px(101.5), gpui::px(250.0)),
+        );
+        assert_eq!(
+            device_frame(bounds, 1.0),
+            Some(Rect::new(1.0, 17.0, 100.0, 233.0))
+        );
+        assert_eq!(
+            device_frame(bounds, 1.5),
+            Some(Rect::new(1.0, 25.0, 151.0, 350.0))
+        );
+        assert_eq!(device_frame(bounds, f32::NAN), None);
+    }
+
+    #[gpui::test]
+    fn desktop_page_slots_follow_sidebar_resize_split_and_visibility(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::support::Browser;
+        use ardia_state::Action;
+        use ardia_state::model::{Orientation, TabLayout};
+        let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+        let size = |cx: &gpui::TestAppContext, width, height| {
+            gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+                .simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        };
+        let frames = |cx: &mut gpui::TestAppContext| {
+            browser.redraw(cx);
+            browser.host.measured_page_slots()
+        };
+        size(cx, 1150.0, 820.0);
+        let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_scale_factor_change(1.0);
+        let first = browser.active();
+        let open = frames(cx);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0, first);
+        visual.simulate_scale_factor_change(2.0);
+        let scaled = frames(cx);
+        assert_eq!(scaled.len(), 1);
+        assert_eq!(scaled[0].0, first);
+        assert!((scaled[0].1.width - 2.0 * open[0].1.width).abs() <= 2.0);
+        assert!((scaled[0].1.height - 2.0 * open[0].1.height).abs() <= 2.0);
+        visual.simulate_scale_factor_change(1.0);
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+        browser
+            .handle
+            .update(cx, |view, _, _| view.dock.snap(0.0))
+            .unwrap();
+        let closed = frames(cx);
+        assert!(closed[0].1.width > open[0].1.width);
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("autoHideTabs", true),
+                from_sync: false,
+            },
+        );
+        let auto_hidden = frames(cx);
+        browser.act(
+            cx,
+            Action::SetSidebarPeeking {
+                window: browser.window.clone(),
+                peeking: true,
+            },
+        );
+        assert_eq!(frames(cx), auto_hidden);
+        size(cx, 980.0, 730.0);
+        let resized = frames(cx);
+        assert!(resized[0].1.width < auto_hidden[0].1.width);
+        assert!(resized[0].1.height < auto_hidden[0].1.height);
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+        browser.act(
+            cx,
+            Action::SetTabLayout {
+                window: Some(browser.window.clone()),
+                layout: TabLayout::Top,
+            },
+        );
+        let top = frames(cx);
+        assert_ne!(top, resized);
+        let second = browser.new_tab(cx, "https://second.example/");
+        assert_eq!(
+            frames(cx)
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+            vec![second.clone()]
+        );
+        browser.act(
+            cx,
+            Action::SplitTabs {
+                tabs: vec![first.clone(), second.clone()],
+                orientation: Orientation::Horizontal,
+            },
+        );
+        let horizontal = frames(cx);
+        assert_eq!(horizontal.len(), 2);
+        assert_ne!(horizontal[0].1.x, horizontal[1].1.x);
+        browser.act(
+            cx,
+            Action::RemoveFromSplit {
+                tab: second.clone(),
+            },
+        );
+        browser.act(
+            cx,
+            Action::SplitTabs {
+                tabs: vec![first, second],
+                orientation: Orientation::Vertical,
+            },
+        );
+        let vertical = frames(cx);
+        assert_eq!(vertical.len(), 2);
+        assert_ne!(vertical[0].1.y, vertical[1].1.y);
+    }
 
     #[test]
     fn docked_corners_round_only_outer_edges() {

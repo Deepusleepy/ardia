@@ -318,6 +318,15 @@ fn clipped(text: &str) -> String {
     text.chars().take(MESSAGE_LIMIT).collect()
 }
 
+fn reply_line(id: &Value, body: Value) -> String {
+    let mut line = Map::new();
+    line.insert("id".into(), id.clone());
+    if let Value::Object(fields) = body {
+        line.extend(fields);
+    }
+    Value::Object(line).to_string()
+}
+
 fn failure(code: &str, message: impl Into<String>) -> Value {
     json!({ "error": { "code": code, "message": message.into() } })
 }
@@ -1026,12 +1035,24 @@ impl PluginService {
     }
 
     fn reply(&self, name: &str, run: u64, id: &Value, body: Value) {
-        let mut line = Map::new();
-        line.insert("id".into(), id.clone());
-        if let Value::Object(fields) = body {
-            line.extend(fields);
+        self.send_to(name, run, &reply_line(id, body));
+    }
+
+    fn reply_while_page_read_granted(&self, name: &str, run: u64, id: &Value, body: Value) {
+        let line = reply_line(id, body);
+        let refused = reply_line(
+            id,
+            failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ),
+        );
+        let state = self.state.lock();
+        let granted = hooks::live_run(&state, name, run)
+            && hooks::active_for_run(&state, name, run).is_some_and(|m| m.permissions.active_page);
+        if let Some(running) = state.running_of(name, run) {
+            running.send(if granted { &line } else { &refused });
         }
-        self.send_to(name, run, &Value::Object(line).to_string());
     }
 
     fn accepts(&self, name: &str, run: u64) -> bool {
@@ -1188,9 +1209,6 @@ impl PluginService {
         }) else {
             return Err(changed());
         };
-        if self.env.document_of(&page.id) != read.document {
-            return Err(changed());
-        }
         if !(page.url.starts_with("http://") || page.url.starts_with("https://")) {
             return Err(failure(
                 "refused",
@@ -2851,42 +2869,21 @@ impl PluginService {
         let me = self.me.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
         let (plugin, reply_id, tab_id) = (name.to_owned(), id.clone(), page.id.clone());
-        self.env.evaluate(
-            &page.id,
-            PAGE_READ_SCRIPT,
-            Box::new(move |read| {
-                let Some(service) = me.upgrade() else {
-                    return;
-                };
-                service.forget_outlived_page_reads();
-                let still = service
-                    .state
-                    .lock()
-                    .active(&plugin)
-                    .is_some_and(|m| m.permissions.active_page);
-                let after = if !service.accepts(&plugin, run) || !still {
-                    Err(failure(
-                        "refused",
-                        "The plugin stopped while the page was being read.",
-                    ))
-                } else {
-                    service.readable_page(&plugin, &gesture).and_then(|after| {
-                        if after.id == tab_id {
-                            Ok(())
-                        } else {
-                            Err(failure(
-                                "refused",
-                                "The page changed since you used the plugin.",
-                            ))
-                        }
-                    })
-                };
-                let body = match (after, read.filter(|r| r.get("text").is_some_and(Value::is_string))) {
-                    (Err(body), _) => body,
-                    (Ok(()), None) => failure("failed", "The page didn't answer."),
-                    (Ok(()), Some(read)) => {
-                        ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
-                        ok(json!({
+        let (checking, gestured, reading) = (name.to_owned(), gesture.clone(), page.id.clone());
+        let answer: Box<dyn FnOnce(Option<Value>) + Send> = Box::new(move |read| {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            let after = service.page_read_still_granted(&plugin, run, &gesture, &tab_id);
+            let body = match (
+                after,
+                read.filter(|r| r.get("text").is_some_and(Value::is_string)),
+            ) {
+                (Err(body), _) => body,
+                (Ok(()), None) => failure("failed", "The page didn't answer."),
+                (Ok(()), Some(read)) => {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_page_reads", 1);
+                    ok(json!({
                         "tabId": tab_id.to_string(),
                         "url": url,
                         "title": title,
@@ -2894,12 +2891,52 @@ impl PluginService {
                         "selection": read.get("selection").filter(|s| s.is_string()).cloned().unwrap_or(json!("")),
                         "lang": read.get("lang").and_then(Value::as_str).map(|l| l.chars().take(35).collect::<String>()).unwrap_or_default(),
                     }))
-                    }
-                };
-                service.reply(&plugin, run, &reply_id, body);
-            }),
-        );
+                }
+            };
+            service.reply_while_page_read_granted(&plugin, run, &reply_id, body);
+        });
+        let me = self.me.clone();
+        self.env.on_main(Box::new(move || {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            match service.page_read_still_granted(&checking, run, &gestured, &reading) {
+                Ok(()) => service.env.evaluate(&reading, PAGE_READ_SCRIPT, answer),
+                Err(_) => answer(None),
+            }
+        }));
         None
+    }
+
+    fn page_read_still_granted(
+        &self,
+        plugin: &str,
+        run: u64,
+        gesture: &PageRead,
+        tab: &TabId,
+    ) -> Result<(), Value> {
+        self.forget_outlived_page_reads();
+        let still = {
+            let state = self.state.lock();
+            hooks::live_run(&state, plugin, run)
+                && hooks::active_for_run(&state, plugin, run)
+                    .is_some_and(|m| m.permissions.active_page)
+        };
+        if !still {
+            return Err(failure(
+                "refused",
+                "The plugin stopped while the page was being read.",
+            ));
+        }
+        let page = self.readable_page(plugin, gesture)?;
+        if page.id == *tab && self.env.document_of(tab) == gesture.document {
+            Ok(())
+        } else {
+            Err(failure(
+                "refused",
+                "The page changed since you used the plugin.",
+            ))
+        }
     }
 
     fn page_post(&self, name: &str, m: &PluginManifest, params: &Map<String, Value>) -> Value {

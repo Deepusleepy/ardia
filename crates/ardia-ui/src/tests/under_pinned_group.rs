@@ -413,3 +413,106 @@ fn a_list_group_dragged_up_under_the_last_pinned_group_lands_pinned_after_it(
         "after the pinned group"
     );
 }
+
+fn let_the_room_open(browser: &Browser, cx: &mut TestAppContext) {
+    let frame = std::time::Duration::from_millis(16);
+    for _ in 0..90 {
+        if crate::sidebar::motion_clock::stepped() {
+            crate::sidebar::motion_clock::advance(frame);
+        } else {
+            std::thread::sleep(frame);
+        }
+        browser
+            .handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("open");
+    }
+}
+
+#[gpui::test]
+fn the_pinned_end_gap_opens_above_a_trailing_live_folder_where_the_tab_lands(
+    cx: &mut TestAppContext,
+) {
+    use crate::sidebar::live_folders::rows::fixtures::{folder, pr};
+    use crate::sidebar::live_folders::rows::{FetchState, FolderData, FolderKind, Section, Status};
+    use crate::sidebar::live_folders::{LiveFeed, publish};
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..3)
+        .map(|i| browser.new_tab(cx, &format!("https://u{i}.test/")))
+        .collect();
+    browser.act(
+        cx,
+        Action::PinTabs {
+            tabs: vec![t[0].clone()],
+            pin: Some(TabPin::Row),
+        },
+    );
+    let mut live = folder(FolderKind::PullRequests);
+    live.profile_id = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let data = FolderData {
+        items: vec![
+            pr("1", Section::Authored, None),
+            pr("2", Section::Authored, None),
+        ],
+        status: Some(Status {
+            state: FetchState::Idle,
+            last_fetch: Some(0),
+            error: None,
+        }),
+        ..FolderData::default()
+    };
+    publish(LiveFeed {
+        folders: vec![(live, data)],
+    });
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let header = |cx: &mut TestAppContext| {
+        browser
+            .bounds(cx, "live-folder-header")
+            .expect("the Live Folder is drawn")
+    };
+    let resting = header(cx);
+    let pinned = row(&browser, cx, &t[0]);
+    let list_top = order(&browser)
+        .iter()
+        .filter(|id| *id != &t[0])
+        .filter_map(|id| browser.bounds(cx, selector(id)))
+        .map(|b| b.top())
+        .min()
+        .expect("an unpinned row");
+    let under = point(pinned.center().x, list_top - px(8.));
+    let from = row(&browser, cx, &t[2]).center();
+    let mut visual = press(&browser, cx, from);
+    creep(&mut visual, from, under);
+    to(&mut visual, under);
+    let aimed = spot(&browser);
+    let_the_room_open(&browser, cx);
+    let opened = header(cx);
+    release(&mut visual, under);
+    browser.settle_rows(cx);
+    let landed = header(cx);
+    let moved = row(&browser, cx, &t[2]);
+    publish(LiveFeed::default());
+    assert_eq!(aimed, Some(DropSpot::PinnedEnd));
+    assert!(
+        resting.top() > pinned.bottom(),
+        "the Live Folder trails the pinned row"
+    );
+    assert!(
+        moved.bottom() <= landed.top(),
+        "the tab lands above the Live Folder"
+    );
+    assert!(
+        opened.top() > resting.top(),
+        "the gap opens above the Live Folder, pushing it down"
+    );
+    assert!(
+        (f32::from(opened.top()) - f32::from(landed.top())).abs() <= 1.0,
+        "the Live Folder stays put when the drop lands: {opened:?} while dragging, {landed:?} after"
+    );
+}

@@ -29,6 +29,8 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 pub const DOT_DRAG_START: f32 = 4.0;
 pub const DOT_SETTLE: Duration = Duration::from_millis(150);
+pub const SQUEEZED_DOT_GAP: f32 = 2.0;
+pub const SQUEEZED_CELL_MIN: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwitcherLevels {
@@ -76,15 +78,20 @@ pub fn switcher_band_top() -> f32 {
     (sidebar::FOOTER_HEIGHT - FOOTER_BOTTOM_GAP - sidebar::SWITCHER_BAND_HEIGHT) / 2.0
 }
 
+pub fn on_pixel_grid(width: f32, pixel: f32) -> f32 {
+    (width / pixel).ceil() * pixel
+}
+
 pub fn switcher_icons(
     icons: Vec<Option<String>>,
     active: Option<usize>,
     room: f32,
+    pixel: f32,
 ) -> Vec<Option<String>> {
     let fits = |marks: &[Option<String>]| -> bool {
         marks
             .iter()
-            .map(|i| switcher_cell(i.is_some()))
+            .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
             .sum::<f32>()
             <= room
     };
@@ -101,6 +108,39 @@ pub fn switcher_icons(
     } else {
         only_active.iter().map(|_| None).collect()
     }
+}
+
+pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
+    if side_room > sidebar::INSET {
+        width - side_room
+    } else {
+        width - 2.0 * sidebar::INSET
+    }
+}
+
+pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Option<Vec<f32>> {
+    let natural: Vec<f32> = icons
+        .iter()
+        .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
+        .collect();
+    if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
+        return Some(natural);
+    }
+    let share = room.max(0.0) / icons.len() as f32;
+    let cell = (share / pixel).floor() * pixel;
+    (cell >= SQUEEZED_CELL_MIN).then(|| vec![cell; icons.len()])
+}
+
+pub fn within_row(widths: &[f32], index: usize, offset: f32) -> f32 {
+    let start: f32 = widths.iter().take(index).sum();
+    let end: f32 = widths.iter().sum::<f32>() - widths.get(index).copied().unwrap_or(0.0);
+    offset.clamp(-start, (end - start).max(-start))
+}
+
+pub fn dot_size(cell: f32) -> f32 {
+    sidebar::SWITCHER_DOT
+        .min(cell - SQUEEZED_DOT_GAP)
+        .max(cell / 2.0)
 }
 
 pub fn dots_row_left_inset(width: f32, row: f32, side_room: f32) -> f32 {
@@ -286,6 +326,7 @@ fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyE
 fn mark(
     host: &dyn crate::host::UiHost,
     icon: Option<&str>,
+    cell: f32,
     color: gpui::Hsla,
     opacity: f32,
 ) -> AnyElement {
@@ -314,7 +355,7 @@ fn mark(
             .child(SharedString::from(text.to_owned()))
             .into_any_element(),
         None => div()
-            .size(px(sidebar::SWITCHER_DOT))
+            .size(px(dot_size(cell)))
             .rounded_full()
             .bg(color.opacity(opacity))
             .into_any_element(),
@@ -377,9 +418,17 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .and_then(|profile| profile.switcher_icon().map(str::to_owned))
         })
         .collect();
+    let pixel = 1.0 / crate::scale::current();
     let active = ids.iter().position(|id| *id == c.window.profile_id);
-    let icons = switcher_icons(saved, active, width - 2.0 * side_room);
-    let widths: Vec<f32> = icons.iter().map(|i| switcher_cell(i.is_some())).collect();
+    let icons = switcher_icons(saved, active, width - 2.0 * side_room, pixel);
+    let Some(widths) = fitted_cells(&icons, dots_row_room(width, side_room), pixel) else {
+        with_footer(&key, |s| s.reorder = None);
+        crate::sidebar::drag::with_drag(&key, |s| {
+            s.over_profile = None;
+            s.profile_hold = None;
+        });
+        return div().id("profile-switcher").into_any_element();
+    };
     let row: f32 = widths.iter().sum();
     let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
@@ -389,7 +438,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let tab_dragging = crate::sidebar::drag::live_drag(&key).is_some();
     let shifts = reorder.as_ref().filter(|r| r.started).and_then(|r| {
         let from = ids.iter().position(|id| *id == r.id)?;
-        Some((from, dot_shifts(&widths, from, r.to), r.shift))
+        let to = dot_drag(&widths, from, r.shift).to;
+        Some((from, dot_shifts(&widths, from, to), r.shift))
     });
     let offsets: Vec<f32> = with_footer(&key, |s| {
         ids.iter()
@@ -402,6 +452,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 Some((_, targets, _)) => shifted(s, id, targets[j], now),
                 None => shifted(s, id, 0.0, now),
             })
+            .enumerate()
+            .map(|(j, offset)| within_row(&widths, j, offset))
             .collect()
     });
     let left = if side_room > sidebar::INSET {
@@ -442,6 +494,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let drag_move = {
         let key = key.clone();
         let ids = ids.clone();
+        let widths = widths.clone();
         move |event: &gpui::DragMoveEvent<DotPayload>,
               window: &mut gpui::Window,
               _: &mut gpui::App| {
@@ -476,7 +529,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
             levels.idle
         };
         let opacity = levels.at(index as f32 - position, rest);
-        let cell = switcher_cell(icon.is_some());
+        let cell = widths.get(index).copied().unwrap_or(0.0);
         let name = SharedString::from(profile.name.clone());
         let lifted = reorder.as_ref().is_some_and(|r| r.started && r.id == *id);
         let pressed_here = reorder.as_ref().is_some_and(|r| !r.started && r.id == *id);
@@ -593,7 +646,13 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                         .when(pressed_here, |this| {
                             this.scale(crate::primitives::tokens::press_scale::ICON)
                         })
-                        .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
+                        .child(mark(
+                            c.host.as_ref(),
+                            icon.as_deref(),
+                            cell,
+                            p.mark,
+                            opacity,
+                        )),
                 )
                 .into_any_element(),
         )
@@ -778,13 +837,36 @@ mod tests {
     #[test]
     fn icons_fall_back_to_dots_when_they_do_not_fit() {
         let icons = vec![Some("🏠".to_owned()), None];
-        assert_eq!(switcher_icons(icons.clone(), Some(0), 100.0), icons);
-        assert_eq!(switcher_icons(icons.clone(), None, 100.0), icons);
+        assert_eq!(switcher_icons(icons.clone(), Some(0), 100.0, 1.0), icons);
+        assert_eq!(switcher_icons(icons.clone(), None, 100.0, 1.0), icons);
         assert_eq!(
-            switcher_icons(icons.clone(), Some(1), 30.0),
+            switcher_icons(icons.clone(), Some(1), 30.0, 1.0),
             vec![None, None]
         );
-        assert_eq!(switcher_icons(icons, None, 30.0), vec![None, None]);
+        assert_eq!(
+            switcher_icons(icons.clone(), None, 30.0, 1.0),
+            vec![None, None]
+        );
+        assert_eq!(
+            switcher_icons(icons, None, 38.0, 1.0 / 0.85),
+            vec![None, None]
+        );
+    }
+
+    #[test]
+    fn squeezed_dots_fill_whole_pixels_inside_the_room() {
+        let dots = vec![None; 13];
+        assert_eq!(fitted_cells(&dots, 85.0, 1.0), Some(vec![6.0; 13]));
+        assert_eq!(fitted_cells(&dots, 85.0, 0.5), Some(vec![6.5; 13]));
+        assert_eq!(fitted_cells(&dots, 200.0, 1.0), Some(vec![12.0; 13]));
+        let many = vec![None; 25];
+        assert_eq!(fitted_cells(&many, 300.0, 1.25), Some(vec![11.25; 25]));
+        assert_eq!(fitted_cells(&dots, 50.0, 1.0), None);
+        assert_eq!(within_row(&[6.0; 13], 12, -200.0), -72.0);
+        assert_eq!(within_row(&[6.0; 13], 0, 200.0), 72.0);
+        assert_eq!(dot_size(12.0), 6.0);
+        assert_eq!(dot_size(6.0), 4.0);
+        assert_eq!(dot_size(2.0), 1.0);
     }
 
     fn emoji(count: usize) -> Vec<Option<String>> {
@@ -809,7 +891,7 @@ mod tests {
             );
             for active in [0, count / 2, count - 1] {
                 assert_eq!(
-                    switcher_icons(emoji(count), Some(active), default_room),
+                    switcher_icons(emoji(count), Some(active), default_room, 1.0),
                     only_icon_at(count, active),
                     "{count} profiles, active {active}"
                 );
@@ -817,7 +899,7 @@ mod tests {
         }
         let beside_downloads = 104.0;
         assert_eq!(
-            switcher_icons(emoji(5), Some(2), beside_downloads),
+            switcher_icons(emoji(5), Some(2), beside_downloads, 1.0),
             only_icon_at(5, 2)
         );
     }
@@ -827,11 +909,11 @@ mod tests {
         let n = 11;
         let needed = switcher_cell(false) * (n - 1) as f32 + switcher_cell(true);
         assert_eq!(
-            switcher_icons(emoji(n), Some(4), needed),
+            switcher_icons(emoji(n), Some(4), needed, 1.0),
             only_icon_at(n, 4)
         );
         assert_eq!(
-            switcher_icons(emoji(n), Some(4), needed - 0.5),
+            switcher_icons(emoji(n), Some(4), needed - 0.5, 1.0),
             vec![None; n]
         );
     }
@@ -840,13 +922,16 @@ mod tests {
     fn an_active_profile_without_an_icon_leaves_every_mark_a_dot() {
         let mut icons = emoji(9);
         icons[3] = None;
-        assert_eq!(switcher_icons(icons.clone(), Some(3), 172.0), vec![None; 9]);
-        assert_eq!(switcher_icons(icons, None, 172.0), vec![None; 9]);
+        assert_eq!(
+            switcher_icons(icons.clone(), Some(3), 172.0, 1.0),
+            vec![None; 9]
+        );
+        assert_eq!(switcher_icons(icons, None, 172.0, 1.0), vec![None; 9]);
     }
 
     #[test]
     fn a_profile_that_is_not_in_the_row_keeps_no_icon() {
-        assert_eq!(switcher_icons(emoji(9), Some(9), 172.0), vec![None; 9]);
+        assert_eq!(switcher_icons(emoji(9), Some(9), 172.0, 1.0), vec![None; 9]);
     }
 
     #[test]

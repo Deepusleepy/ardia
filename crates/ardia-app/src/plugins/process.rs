@@ -365,9 +365,13 @@ pub fn host_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ArdiaPluginHost"));
+        let bin = format!("ardia-plugin-host{}", std::env::consts::EXE_SUFFIX);
+        candidates.push(dir.join(&bin));
+        candidates.push(dir.join("..").join("Helpers").join(&bin));
+        candidates.push(dir.join(format!(
+            "../Helpers/ArdiaPluginHost{}",
+            std::env::consts::EXE_SUFFIX
+        )));
     }
     candidates.into_iter().find_map(|c| {
         let real = std::fs::canonicalize(&c).ok()?;

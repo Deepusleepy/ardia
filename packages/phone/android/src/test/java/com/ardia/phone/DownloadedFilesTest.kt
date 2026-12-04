@@ -1,14 +1,23 @@
 package com.ardia.phone
 
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.MediaStore
+import com.ardia.browser.DownloadFailure
+import com.ardia.browser.DownloadOutcome
+import com.ardia.browser.PageDownload
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -17,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -124,6 +134,76 @@ internal class DownloadedFilesTest {
         assertEquals(2, DownloadedFiles.deleteAll(context))
         assertEquals(setOf(1L, 2L), media.deleted.toSet())
         assertEquals(listOf(3L, 4L, 5L), media.rows.map { it.id })
+    }
+
+    @Test
+    fun deletingFilesDismissesOnlyTheirCompletionNotices() {
+        val notifications = PhonePages.downloadNotices(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun begin(id: Long) {
+            notifications.started(id, PageDownload("https://files.example/report.pdf", "report.pdf", null, 128, null, null, null, false, null), "t0")
+        }
+        fun shown() = manager.activeNotifications.map { it.tag }.toSet()
+        fun tags(vararg ids: Long) = ids.map(notifications::downloadTag).toSet()
+
+        begin(101)
+        notifications.finished(101, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
+        begin(102)
+        notifications.finished(102, DownloadOutcome.Finished("photo.jpg", Uri.parse(uri(2))))
+        begin(103)
+        notifications.finished(103, DownloadOutcome.Failed("report.pdf", DownloadFailure.Network))
+        assertEquals(tags(101, 102, 103), shown())
+
+        assertTrue(DownloadedFiles.delete(context, uri(1)))
+        assertEquals(tags(102, 103), shown())
+        assertEquals(1, DownloadedFiles.deleteAll(context))
+        assertEquals(tags(103), shown())
+
+        begin(104)
+        notifications.finished(104, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
+        assertEquals(tags(103), shown())
+    }
+
+    @Test
+    fun deletingAnEarlierLaunchsFileKeepsTheNewLaunchsNoticeAndCancelAction() {
+        val launcher = ComponentName(context, DownloadOpenActivity::class.java)
+        val packages = shadowOf(context.packageManager)
+        packages.addActivityIfNotPresent(launcher)
+        packages.addIntentFilterForActivity(launcher, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val downloadId = 0x3fffffffL
+        val oldLaunch = DownloadNotifications(context) { true }
+        val newLaunch = PhonePages.downloadNotices(context)
+        fun page(name: String) = PageDownload("https://files.example/$name", name, null, 128, null, null, null, false, null)
+        fun running(name: String) = manager.activeNotifications.single {
+            it.notification.extras.getCharSequence(Notification.EXTRA_TITLE) == name
+        }.notification
+
+        oldLaunch.started(downloadId, page("report.pdf"), "t0")
+        val oldCancel = running("report.pdf").actions.single().actionIntent
+        oldLaunch.finished(downloadId, DownloadOutcome.Finished("report.pdf", Uri.parse(uri(1))))
+        val completionKey = manager.activeNotifications.single().key
+        oldLaunch.started(downloadId + 1, page("leftover.zip"), "t0")
+        val leftoverCancel = running("leftover.zip").actions.single().actionIntent
+
+        newLaunch.started(downloadId, page("photo.jpg"), "t1")
+        val newCancel = running("photo.jpg").actions.single().actionIntent
+        assertNotEquals(oldCancel, newCancel)
+        newLaunch.started(downloadId + 1, page("other.zip"), "t1")
+        val summary = manager.activeNotifications.single { it.tag == DownloadNotifications.SUMMARY_TAG }.notification
+        assertNotEquals(checkNotNull(summary.contentIntent), checkNotNull(running("photo.jpg").contentIntent))
+        assertTrue(manager.activeNotifications.any { it.key == completionKey })
+
+        assertTrue(DownloadedFiles.delete(context, uri(1)))
+        assertFalse(manager.activeNotifications.any { it.key == completionKey })
+        val receiver = DownloadNoticeReceiver()
+        receiver.onReceive(context, shadowOf(oldCancel).savedIntent)
+        receiver.onReceive(context, shadowOf(leftoverCancel).savedIntent)
+        assertFalse(manager.activeNotifications.any { it.tag == oldLaunch.downloadTag(downloadId + 1) })
+        assertTrue(manager.activeNotifications.any { it.tag == newLaunch.downloadTag(downloadId + 1) })
+        assertEquals(newCancel, running("photo.jpg").actions.single().actionIntent)
+        receiver.onReceive(context, shadowOf(newCancel).savedIntent)
+        assertFalse(manager.activeNotifications.any { it.tag == newLaunch.downloadTag(downloadId) })
     }
 
     @Test

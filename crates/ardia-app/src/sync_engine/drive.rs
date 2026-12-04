@@ -4,6 +4,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +26,12 @@ const BINARY: &str = "application/octet-stream";
 const METADATA_LIMIT: usize = 4 * 1024 * 1024;
 pub(super) const MEDIA_LIMIT: usize = 4_000_000;
 const CYCLE_LIMIT: Duration = Duration::from_secs(24);
+
+fn accept_blocking_stream(listener: &TcpListener) -> io::Result<TcpStream> {
+    let (stream, _) = listener.accept()?;
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
 
 static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> = LazyLock::new(|| {
     let runtime = tokio::runtime::Builder::new_current_thread()

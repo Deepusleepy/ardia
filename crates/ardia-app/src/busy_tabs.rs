@@ -300,8 +300,14 @@ pub enum SleepOutcome {
     Asleep,
 }
 
+impl BusyBook {
+    pub(crate) fn next_tick_at(&self) -> Option<Option<Millis>> {
+        (!self.unsupported && !self.ticking).then(|| self.last_tick_at.map(|at| at + BUSY_TICK_MS))
+    }
+}
+
 impl AppCoordinator {
-    fn watching_busy_tabs(&self, state: &BrowserState) -> bool {
+    pub(crate) fn watching_busy_tabs(&self, state: &BrowserState) -> bool {
         state.settings.busy_tab_warnings && !self.is_shutting_down()
     }
 
@@ -461,13 +467,22 @@ impl AppCoordinator {
         }
     }
 
-    fn has_hidden_loaded_tab(&self, state: &BrowserState, shown: &HashSet<TabId>) -> bool {
+    pub(crate) fn has_hidden_loaded_tab(
+        &self,
+        state: &BrowserState,
+        shown: &HashSet<TabId>,
+    ) -> bool {
         let bound: Vec<TabId> = self.bridge.lock().tabs.lefts();
         bound.iter().any(|id| {
             state.tab(id.as_str()).is_some_and(|t| {
                 !Self::is_private_tab(state, t) && self.can_sleep_tab(state, t, shown)
             })
         })
+    }
+
+    fn end_busy_tick(&self) {
+        self.bridge.lock().lifecycle.busy.ticking = false;
+        self.wake_lifecycle();
     }
 
     pub(crate) fn begin_busy_tick(&self, state: &BrowserState, now: Millis) -> Option<u64> {
@@ -537,7 +552,7 @@ impl AppCoordinator {
                 let _ = done.send(crate::child_cpu::sample());
             });
         if sampling.is_err() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let me = self.weak();
@@ -559,15 +574,18 @@ impl AppCoordinator {
     fn busy_tick_read(&self, readings: Option<Vec<CpuReading>>, now: Millis, generation: u64) {
         let wanted = self.busy_still_wanted(generation);
         let Some(readings) = readings else {
-            let mut bridge = self.bridge.lock();
-            bridge.lifecycle.busy.ticking = false;
-            if wanted {
-                bridge.lifecycle.busy.unsupported = true;
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.lifecycle.busy.ticking = false;
+                if wanted {
+                    bridge.lifecycle.busy.unsupported = true;
+                }
             }
+            self.wake_lifecycle();
             return;
         };
         if !wanted {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let state = self.store().snapshot();
@@ -587,7 +605,7 @@ impl AppCoordinator {
             sustained_busy(&busy.heat)
         };
         if busy_pids.is_empty() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         self.warn_for_busy(busy_pids, now, generation);
@@ -749,7 +767,7 @@ impl AppCoordinator {
     }
 
     fn warn_for_busy(&self, pids: Vec<i32>, now: Millis, generation: u64) {
-        let finish = |me: &AppCoordinator| me.bridge.lock().lifecycle.busy.ticking = false;
+        let finish = |me: &AppCoordinator| me.end_busy_tick();
         let state = self.store().snapshot();
         let Some(window) = Self::focused_tab_window(&state) else {
             return finish(self);
@@ -780,7 +798,7 @@ impl AppCoordinator {
         }
         self.fresh_owners(asked, now, move |me, found| {
             let Some(found) = found.filter(|_| me.busy_still_wanted(generation)) else {
-                me.bridge.lock().lifecycle.busy.ticking = false;
+                me.end_busy_tick();
                 return;
             };
             me.bridge.lock().lifecycle.busy.owners.extend(found);
@@ -808,12 +826,12 @@ impl AppCoordinator {
             })
             .collect();
         if candidates.is_empty() {
-            self.bridge.lock().lifecycle.busy.ticking = false;
+            self.end_busy_tick();
             return;
         }
         let confirming = candidates.clone();
         let confirm = move |me: &AppCoordinator, confirmed: HashMap<i32, Owner>| {
-            me.bridge.lock().lifecycle.busy.ticking = false;
+            me.end_busy_tick();
             if !me.busy_still_wanted(generation) || !me.toast_slot_free(&window, None) {
                 return;
             }
@@ -857,7 +875,7 @@ impl AppCoordinator {
         }
         self.fresh_owners(candidates, now, move |me, found| match found {
             Some(found) => confirm(me, found),
-            None => me.bridge.lock().lifecycle.busy.ticking = false,
+            None => me.end_busy_tick(),
         });
     }
 

@@ -691,6 +691,33 @@ impl PluginFolders {
         Ok(listing.folder.clone())
     }
 
+    pub fn approved_official_file(
+        &self,
+        listing: &Listing,
+        approved: &str,
+        relative: &str,
+        limit: usize,
+    ) -> Result<super::official::PinnedRead, String> {
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        let sha =
+            super::official::sha_of_folder_id(&listing.folder_id).ok_or("its folder is gone")?;
+        let copy = super::official::Store::new(self.official_root())
+            .pinned_copy(&listing.name, sha)
+            .map_err(|problem| match problem {
+                super::official::CopyProblem::Gone => "its folder is gone",
+                _ => "it changed since you approved it",
+            })?;
+        if copy.path != listing.folder {
+            return Err("its folder was replaced".into());
+        }
+        Self::approved_in(listing, &copy.folder, approved)?;
+        let read = copy.pinned.read(&copy.folder, relative, limit);
+        if read == super::official::PinnedRead::Mismatched {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_theme_files_mismatched", 1);
+        }
+        Ok(read)
+    }
+
     pub fn launch_folder(
         &self,
         listing: &Listing,

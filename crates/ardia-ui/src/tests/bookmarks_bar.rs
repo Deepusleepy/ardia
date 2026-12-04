@@ -160,6 +160,99 @@ fn bookmark_page_shows_the_added_dialog(cx: &mut TestAppContext) {
     assert!(bar_titles(&browser).is_empty());
 }
 
+fn point_at(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
+    let at = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is on screen"))
+        .center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+}
+
+fn star_opens_the_dialog_under_the_field(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    case: &str,
+) -> gpui::Bounds<gpui::Pixels> {
+    point_at(browser, cx, "arc-address");
+    browser.click(cx, "field-bookmark");
+    browser.redraw(cx);
+    let field = browser
+        .bounds(cx, "arc-address")
+        .unwrap_or_else(|| panic!("{case}: the field"));
+    let dialog = browser
+        .bounds(cx, "bookmark-dialog")
+        .unwrap_or_else(|| panic!("{case}: the star opened no dialog"));
+    let below = dialog.top() - field.bottom();
+    assert!(
+        below >= gpui::px(0.) && below <= gpui::px(crate::bookmarks_bar::dialog::BELOW_FIELD + 1.),
+        "{case}: the dialog at {dialog:?} does not hang under the field at {field:?}"
+    );
+    assert!(
+        (dialog.left() - field.left()).abs() <= gpui::px(4.),
+        "{case}: the dialog at {dialog:?} is not lined up with the field at {field:?}"
+    );
+    dialog
+}
+
+#[gpui::test]
+fn the_dialog_hangs_under_the_sidebar_field_docked_and_floating(cx: &mut TestAppContext) {
+    use crate::sidebar::motion_clock;
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("addressBar", "sidebar"),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    star_opens_the_dialog_under_the_field(&browser, cx, "docked");
+    browser.click(cx, "bookmark-dialog-button:Remove");
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+
+    browser.keys(cx, "cmd-s");
+    browser
+        .handle
+        .update(cx, |view, _, _| view.dock.snap(0.0))
+        .expect("open");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
+            view.peek.snap(1.0);
+        })
+        .expect("open");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "peek-sidebar").is_some());
+    let opened = star_opens_the_dialog_under_the_field(&browser, cx, "floating");
+
+    motion_clock::step_by_hand();
+    point_at(&browser, cx, "bookmark-dialog-button:Done");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::EdgeHover(false), window, cx);
+        })
+        .expect("open");
+    let step = std::time::Duration::from_millis(20);
+    for _ in 0..25 {
+        motion_clock::advance(step);
+        cx.executor().advance_clock(step);
+        browser.redraw(cx);
+        assert_eq!(
+            browser.bounds(cx, "bookmark-dialog"),
+            Some(opened),
+            "the dialog moved while the floating sidebar left"
+        );
+    }
+    let gone = browser.bounds(cx, "peek-sidebar").is_none();
+    motion_clock::run_freely();
+    assert!(gone, "the floating sidebar never left");
+}
+
 #[gpui::test]
 fn add_to_sidebar_keeps_subfolders_as_nested_pinned_groups(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);

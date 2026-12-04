@@ -24,12 +24,12 @@ public enum PageMediaCommand: String, CaseIterable, Sendable {
 
   public var carriesGeneration: Bool { self == .depart || self == .returned || self == .pictureInPicture }
 
-  public func script(token: String, seconds: Int?, stamp: Int = 0, clock: Int = PageMediaDeparture.clock()) -> String? {
+  public func script(token: String, seconds: Int?, stamp: Int = 0, clock: Int = PageMediaDeparture.clock(), leftAt: Int = 0) -> String? {
     guard PageMediaMessage.token(token) != nil else { return nil }
     if self == .skip, seconds == nil { return nil }
     let argument = self == .skip || self == .keepPlaying || self == .depart ? String(seconds ?? 0) : "0"
     let generation = carriesGeneration ? max(stamp, 0) : 0
-    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument), \(generation), \(max(clock, 0)))"
+    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument), \(generation), \(max(clock, 0))\(self == .depart ? ", \(max(leftAt, 0))" : ""))"
     if self == .depart { return "typeof window.\(PageMediaScript.commandName) === \"function\" ? (Number(\(call)) || 0) : 0" }
     return "typeof window.\(PageMediaScript.commandName) === \"function\" && \(call) === true"
   }

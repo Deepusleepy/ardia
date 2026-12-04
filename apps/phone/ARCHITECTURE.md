@@ -5096,8 +5096,28 @@ titles and phrases that post links instead.
   playing, audio included: `WebMedia` sends every frame it knows (reporting or announced) the script's `depart`
   command, which pauses every element it has seen play plus every `audio` and `video` in the document, reported or
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
-  page only when that answer is above zero. On Android only (the transport's `claimsHiddenPauses`; iPhone runs none
-  of it, and whether WebKit resumes its own hidden pause is #6339), it also claims every element the engine left paused:
+  page only when that answer is above zero. On iPhone it also calls WebKit's own `pause()` on an element that has played
+  since its last new source, is paused and not ended, isn't spared, and either paused after Ardia began leaving or was
+  last seen playing and reads paused with no pause event yet. WebKit pauses a video with sound as Ardia enters the
+  background and plays it again on return unless a `pause()` reaches it in between (`PlatformMediaSession` keeps the
+  state to restore, and a `pause()` during the interruption sets it to paused), so a `depart` that runs after WebKit's
+  pause still keeps it paused (#6339). "Began leaving" is the moment of `willResignActive`: the departure run is created
+  in that handler and stamps Ardia's clock then (`PageMediaDepartureRun.leftAt`), and every `depart` of it, the 1.5 s
+  follow-up included, carries that time. The page compares the time stamp of the element's latest pause event against
+  it through its best reading of Ardia's clock, the `depart`'s own included (each reading is a lower bound, so an
+  element paused before leaving never matches, and one paused within that reading's delay after leaving can be missed
+  until the follow-up brings a fresher one), and keeps, for each element that has played (its `play` event is enough,
+  since WebKit can pause it before that event is delivered), a weak reference, so a player outside the document is
+  reached too. Who paused it isn't asked: telling Ardia's, the page's and WebKit's pauses apart by how recently someone
+  asked missed WebKit's pause right after a play, and a `pause()` on everything that had ever played would reorder
+  WebKit's paused sessions and could move the Lock Screen's Now Playing to another element (read from WebKit's
+  `MediaSessionManagerInterface::sessionWillEndPlayback`, not seen on a device). A page that pauses its own media on
+  `blur` or `visibilitychange` after leaving began matches too, which changes nothing, since that element was just
+  paused. A `depart` with no leave time skips the time test.
+  The extra `pause()` isn't counted and isn't undone by `returned`: an on-time `depart` leaves the element paused on
+  return and a late one does too, while recording it for the undo would make a late `depart` replay an element that
+  another unasked pause stopped earlier (a call, headphones unplugged). On Android only (the transport's
+  `claimsHiddenPauses`), it instead claims every element the engine left paused:
   one whose latest pause nobody asked for (not this script, the page's `pause()`, a Media Session handler or Ardia) and
   that hasn't played since, however long ago, and one it last saw playing that is now paused with no pause event yet
   (the engine's event is held while the page is hidden). Android's Chromium pauses a hidden video with sound itself and
@@ -5108,8 +5128,13 @@ titles and phrases that post links instead.
   media-session play, plays. Nothing reads a clock and no timer runs. A claim is released by a trusted `pointerdown`,
   `keydown` or `click` anywhere in that document (a TalkBack activation arrives as a click; typing in any field releases
   every claim there too), the page's own `play()` (so a page that restarts itself on `visibilitychange` is not held
-  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`), the element leaving the document (a
-  `MutationObserver`, even if it is put back before playing), a navigation, or Keep playing turning on. A new departure
+  back, as on iPhone), Ardia's play command, `emptied` (a new source or `load()`, which also forgets the engine's
+  earlier pause, so the next departure doesn't claim the new source), a navigation, or Keep playing turning
+  on. Leaving the document releases nothing: a claim holds wherever its element goes (moved, removed, inside a shadow
+  root, or never in the document, as an `Audio` player), since the engine's resume reaches it there too, and no
+  `MutationObserver` runs, so no DOM change on the page runs any of this script. The one move that ends it is adoption
+  into another document (a same-origin frame), where this window never sees the person's tap: the claim is dropped
+  the first time the script meets the element there (its play, for one), and adopting it back doesn't restore it. A new departure
   keeps every claim not yet released or spent and claims what else applies. At the edges: an element the engine never
   resumes (the person paused it through its own controls long ago) costs one swallowed hardware-key play, and nothing
   else; a muted looping video the page restarts outside `play()` (as `autoplay` does) is held once, which main doesn't
@@ -5339,8 +5364,8 @@ titles and phrases that post links instead.
       the record's `pause` first and `sound:pause` after it (`PageMediaSessionHub.pauseEverywhere`), so the record's
       pause finds that video playing. Nothing draws while the page is held, so a video the controls paused while Ardia
       was away showed the frame from when Ardia left (#6395). The record's `pause` while away (between `leave` and
-      `returned`) marks the video it paused, the latest one only; its `play`, `playing` or `emptied`, its removal and
-      `pagehide` drop the mark. Six animation frames after `returned`, if no `leave` came in between, the page script
+      `returned`) marks the video it paused, the latest one only; its `play`, `playing` or `emptied` and `pagehide`
+      drop the mark, and a video out of the document then is skipped (one moved and back in its place is repainted). Six animation frames after `returned`, if no `leave` came in between, the page script
       seeks the marked video 1 ms past where it is (1 ms before at the end of what can be sought) and drops the mark;
       after a `leave` the mark waits for the next return. A seek to the exact paused time draws nothing, since Chromium
       skips it, and so does any seek issued as the app resumes (`returned` arrives about 20 ms after it); one issued a
@@ -5375,7 +5400,8 @@ titles and phrases that post links instead.
         the item that was sounding, shown paused where its playback stopped (its own paused or ended report once that arrives,
         until then its last report carried forward at its rate from when Ardia received it to the moment the sound
         stopped, on the clock that counts through sleep, never past the duration nor by more than 60 s in all; a new sound
-        on the page ends that tail unless a report of the same playback arrives after it began),
+        on the page ends that tail unless that same playback reports playing after it began, so scrubbing it while paused
+        doesn't bring its card back),
         so media3 keeps the notification and the foreground for the 30 s;
         Down empties it and the service stops.
       - **No Play after a pause.** The controls offer Pause and Stop, and skip, next and previous for an identified

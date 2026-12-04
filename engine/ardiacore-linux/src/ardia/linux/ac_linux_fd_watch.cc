@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "ardia/linux/ac_linux_app_core.h"
+#include "ardia/linux/ac_linux_app_call.h"
 
 #if defined(USE_GLIB)
 #include <glib.h>
@@ -66,7 +67,7 @@ gboolean DispatchFdSource(GSource* base_source, GSourceFunc, gpointer) {
     ArdiaEngineFdReady callback = source->ready;
     void* context = source->context;
     const int32_t fd = source->fd;
-    callback(context, fd, ready_bits);
+    CallIntoApp(callback, context, fd, ready_bits);
   }
   return source->active ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
@@ -225,7 +226,7 @@ struct LinuxFdWatchRegistry::Entry : public base::MessagePumpForUI::FdWatcher {
     const uint32_t bits = PollReadyBits(ready_fd, ARDIA_ENGINE_FD_READABLE);
     ArdiaEngineFdReady callback = ready;
     void* ctx = context;
-    callback(ctx, ready_fd, bits);
+    CallIntoApp(callback, ctx, ready_fd, bits);
   }
 
   void OnFileCanWriteWithoutBlocking(int ready_fd) override {
@@ -244,7 +245,7 @@ struct LinuxFdWatchRegistry::Entry : public base::MessagePumpForUI::FdWatcher {
     }
     ArdiaEngineFdReady callback = ready;
     void* ctx = context;
-    callback(ctx, ready_fd, bits);
+    CallIntoApp(callback, ctx, ready_fd, bits);
   }
 
   base::MessagePumpForUI::FdWatchController controller;

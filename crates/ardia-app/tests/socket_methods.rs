@@ -1027,7 +1027,7 @@ fn an_inspection_session_whose_close_was_lost_is_opened_again_for_the_next_logpo
     let tab_id = tab.to_string();
     let engine = r.engine.clone();
     let paused = r.paused.clone();
-    let (first, second) = r.talk(move |c| {
+    let (first, listed, second) = r.talk(move |c| {
         let logpoint = json!({ "tab": tab_id, "url": "https://inspect.example/app.js", "line": 1, "expression": "1" });
         let first = c.call("devtools.logpoint", logpoint.clone());
         paused.during(|| {
@@ -1040,15 +1040,113 @@ fn an_inspection_session_whose_close_was_lost_is_opened_again_for_the_next_logpo
         wait_for_call(&engine, |name, args| {
             name == "ac_cli_devtools_send" && args["session"] == 77 && args["method"] == ""
         });
-        (first, c.call("devtools.logpoint", logpoint))
+        let listed = c.call("devtools.logpoints", json!({}));
+        (first, listed, c.call("devtools.logpoint", logpoint))
     });
     assert!(first.get("error").is_none(), "{first}");
+    assert_eq!(listed["result"], json!([]), "{listed}");
     assert!(second.get("error").is_none(), "{second}");
     assert_eq!(
         service_args(&r.engine, "ac_cli_devtools_open").len(),
         2,
         "the logpoint opened a new inspection session instead of reusing the one the engine ended"
     );
+}
+
+fn logpoint_engine(engine: &MockBrowserEngine) {
+    numbered_sessions(engine, 81);
+    engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    engine.set_service_handler("ac_cli_devtools_send", |_, args| {
+        if args["method"] == "Debugger.setBreakpointByUrl" {
+            Ok(json!({ "result": { "breakpointId": "bp" } }))
+        } else {
+            Ok(json!({ "result": {} }))
+        }
+    });
+    engine.set_service_handler("ac_cli_devtools_close", |_, _| {
+        Ok(json!({ "closed": true }))
+    });
+}
+
+#[test]
+fn logpoints_end_with_their_inspection_and_free_the_connections_limit() {
+    let r = running();
+    let tab = r.open(&r.main_window(), "http://127.0.0.1/logpoints");
+    logpoint_engine(&r.engine);
+    let engine = r.engine.clone();
+    let paused = r.paused.clone();
+    let (listed, next) = r.talk(move |c| {
+        let logpoint = json!({ "tab": tab.as_str(), "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" });
+        for _ in 0..50 {
+            let reply = c.call("devtools.logpoint", logpoint.clone());
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        let full = c.call("devtools.logpoints", json!({}));
+        assert_eq!(full["result"].as_array().unwrap().len(), 50);
+        let refused = c.call("devtools.logpoint", logpoint.clone());
+        assert_eq!(refused["error"]["code"], "refused", "{refused}");
+        paused.during(|| {
+            engine.emit(service(
+                "cliDevTools",
+                json!({ "session": 81, "closed": "tab-closed" }),
+            ));
+        });
+        let listed = c.call("devtools.logpoints", json!({}));
+        (listed, c.call("devtools.logpoint", logpoint))
+    });
+    assert_eq!(listed["result"], json!([]), "{listed}");
+    assert!(next.get("error").is_none(), "{next}");
+    assert!(
+        service_args(&r.engine, "ac_cli_devtools_close")
+            .iter()
+            .all(|args| args["session"] != 81)
+    );
+    assert!(
+        service_args(&r.engine, "ac_cli_devtools_send")
+            .iter()
+            .all(|args| args["session"] != 81 || args["method"] != "Debugger.disable")
+    );
+}
+
+#[test]
+fn a_logpoint_reply_after_its_inspection_ends_fails_instead_of_claiming_success() {
+    let r = running();
+    let tab = r.open(&r.main_window(), "http://127.0.0.1/logpoints");
+    logpoint_engine(&r.engine);
+    let engine = r.engine.clone();
+    let path = r.path.clone();
+    let (late, listed) = r.talk(move |c| {
+        let logpoint = json!({ "tab": tab.as_str(), "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" });
+        let first = c.call("devtools.logpoint", logpoint.clone());
+        assert!(first.get("error").is_none(), "{first}");
+        engine.gate().hold_services(&["ac_cli_devtools_send"]);
+        let setting = c.send("devtools.logpoint", logpoint);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while held_service(&engine, "ac_cli_devtools_send").is_none() {
+            assert!(Instant::now() < deadline, "the breakpoint reply was never held");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        engine.emit(service(
+            "cliDevTools",
+            json!({ "session": 81, "closed": "tab-closed" }),
+        ));
+        Client::connect(&path).call("devtools.sessions", json!({}));
+        engine.gate().stop_holding();
+        engine.gate().release_all();
+        let late = c.reply_to(setting);
+        (late, c.call("devtools.logpoints", json!({})))
+    });
+    assert_eq!(
+        error(&late),
+        (
+            "failed".into(),
+            "The inspection session ended before it finished.".into()
+        ),
+        "{late}"
+    );
+    assert_eq!(listed["result"], json!([]), "{listed}");
 }
 
 #[test]

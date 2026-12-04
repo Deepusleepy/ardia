@@ -144,6 +144,16 @@ pub trait BrowserEngine {
     fn detach_app_window(&self, window: EngineWindowId) {
         let _ = window;
     }
+    fn set_tab_slot(
+        &self,
+        _window: EngineWindowId,
+        _tab: EngineTabId,
+        _frame: Option<Rect>,
+    ) -> EngineResult<()> {
+        Err(EngineError::Unsupported(
+            "placing tabs in app-owned windows",
+        ))
+    }
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo>;
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow>;
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView>;

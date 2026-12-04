@@ -1333,7 +1333,7 @@ pub fn pinned_list(
     pinned: &[crate::sidebar::model::Entry],
     (key, handle): (&str, &gpui::ScrollHandle),
     viewport_hint: f32,
-) -> Option<AnyElement> {
+) -> Option<(AnyElement, bool)> {
     let feed = FEED.with(|cell| cell.borrow().clone());
     let entries: Vec<(String, usize)> = pinned
         .iter()
@@ -1359,7 +1359,9 @@ pub fn pinned_list(
                 .is_some_and(|(folder, _)| folder.id == live.folder_id)
         }),
     };
-    let slots: Vec<usize> = place_live(entries, &shown)
+    let (placed, tail_from) = place_live(entries, &shown);
+    let trailing: HashSet<usize> = placed[tail_from..].iter().copied().collect();
+    let slots: Vec<usize> = placed
         .into_iter()
         .filter(|slot| *slot < pinned.len() || feed.folders.get(usize::MAX - slot).is_some())
         .filter(|slot| !folded || kept(*slot))
@@ -1367,6 +1369,7 @@ pub fn pinned_list(
     if slots.is_empty() {
         return None;
     }
+    let pinned_end_at = slots.iter().position(|slot| trailing.contains(slot));
     let sink = crate::live::feed::sink_for(&c.window.id, c.emit);
     let window = c.window.id.as_str();
     let everything = crate::sidebar::drag::needs_every_row(window);
@@ -1388,7 +1391,10 @@ pub fn pinned_list(
             }
         })
         .collect();
-    Some(
+    let room_holder = pinned_end_at
+        .filter(|_| crate::sidebar::drag_motion::pinned_end_room(window).is_some())
+        .map(|ix| items[ix].key.clone());
+    let list = Some(
         crate::primitives::virtual_list::virtual_list(
             SharedString::from(format!("sidebar-pinned:{key}")),
             handle,
@@ -1397,6 +1403,7 @@ pub fn pinned_list(
         .gap(ardia_theme::layout::sidebar::row_gap())
         .keep(crate::sidebar::active_entry_key(c))
         .keep(moving.keys)
+        .keep(room_holder)
         .viewport_hint(viewport_hint)
         .render_all(everything)
         .scope(SharedString::from(window.to_owned()))
@@ -1409,16 +1416,27 @@ pub fn pinned_list(
                 let folder = folder.clone();
                 let data = data.clone();
                 let sink = Rc::clone(&sink);
-                crate::window::parts::sidebar_part(
+                let block = crate::window::parts::sidebar_part(
                     c,
                     SharedString::from(format!("live-folder:{}", folder.id)),
                     feed_generation().wrapping_mul(1 << 40) ^ (now_millis() / 1000) as u64,
                     crate::sidebar::tab_row::list_in_motion(c),
                     move |c| live_folder_block(c, &folder, &data, &sink),
-                )
+                );
+                if pinned_end_at == Some(ix) {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(crate::sidebar::drag::pinned_tail(c))
+                        .child(block)
+                        .into_any_element()
+                } else {
+                    block
+                }
             }
         }),
-    )
+    );
+    list.map(|list| (list, pinned_end_at.is_some()))
 }
 
 #[cfg(test)]

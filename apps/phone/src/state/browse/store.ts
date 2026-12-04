@@ -24,6 +24,7 @@ import {
 } from "../pages/store";
 import { whenIdle } from "../../lib/whenIdle";
 import { neighboursToWarm } from "./neighbourWarmth";
+import { drawnPages } from "./drawnPages";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
@@ -297,10 +298,10 @@ export function unveilOpeningPage(id: string) {
 
 const drawnWaiters = new Map<string, () => void>();
 
-const drawnPages = new Map<string, number | null>();
+const drawnDocuments = drawnPages((id) => pageNavigation(id)?.document);
 
 export function notePageHosted(id: string) {
-  drawnPages.delete(id);
+  drawnDocuments.hosted(id);
   if (loading.get(id) === false && !pageNavigation(id)?.failure && currentTabs().selectedId === id) warmNeighboursSoon(id);
   if (!warmedPages.delete(id)) return;
   countUsage("tab_switches_warm");
@@ -362,14 +363,9 @@ async function warmNeighbours(shown: string) {
   }
 }
 
-export const pageWasDrawn = (id: string) => drawnPages.has(id);
+export const pageWasDrawn = (id: string) => drawnDocuments.wasDrawn(id);
 
-export function documentWasDrawn(id: string) {
-  if (!drawnPages.has(id)) return false;
-  const drawn = drawnPages.get(id) ?? null;
-  const shown = pageNavigation(id)?.document;
-  return drawn === null || shown === undefined || drawn === shown;
-}
+export const documentWasDrawn = (id: string) => drawnDocuments.drewShownDocument(id);
 
 const drawnListeners = new Map<string, Set<() => void>>();
 
@@ -384,7 +380,7 @@ export function listenForPageDrawn(id: string, listener: () => void): () => void
 }
 
 export function whenPageDrawn(id: string, capMs: number, then: (drawn: boolean) => void): () => void {
-  if (drawnPages.has(id)) {
+  if (drawnDocuments.wasDrawn(id)) {
     then(true);
     return () => undefined;
   }
@@ -406,7 +402,7 @@ export function whenPageDrawn(id: string, capMs: number, then: (drawn: boolean) 
 }
 
 export function pageDrawn(id: string, document?: number) {
-  drawnPages.set(id, document ?? null);
+  drawnDocuments.drawn(id, document);
   drawnWaiters.get(id)?.();
   for (const listener of [...(drawnListeners.get(id) ?? [])]) listener();
 }
@@ -1455,7 +1451,7 @@ useTabs.subscribe((tabs) => {
     hidesFromRecents = hides;
     void settled(() => setHidesFromRecents(hides), false);
   }
-  for (const id of drawnPages.keys()) if (!findTab(tabs, id)) drawnPages.delete(id);
+  drawnDocuments.keepOnly((id) => Boolean(findTab(tabs, id)));
   for (const id of [...lastVisits.keys(), ...loading.keys()]) {
     if (findTab(tabs, id)) continue;
     lastVisits.delete(id);

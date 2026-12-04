@@ -40,4 +40,27 @@ import Testing
   @Test func `an error from nowhere it knows reads as the network, as before`() {
     #expect(DownloadFailure.of(NSError(domain: "WebKitErrorDomain", code: 102)) == .network)
   }
+
+  @MainActor @Test func `a dismissed notice stays gone when adding it is already in flight`() async {
+    let posting = DownloadNoticePosting()
+    let old = UUID()
+    let retry = UUID()
+    var delivered: Set<UUID> = []
+    func remove(_ ids: [UUID]) { delivered.subtract(ids) }
+
+    posting.begin(old)
+    posting.begin(retry)
+    let removed = await posting.post(old, add: {
+      posting.dismiss([old], remove: remove)
+      delivered.insert(old)
+      return true
+    }, remove: remove)
+    let kept = await posting.post(retry, add: {
+      delivered.insert(retry)
+      return true
+    }, remove: remove)
+    #expect(removed == nil)
+    #expect(kept == true)
+    #expect(delivered == [retry])
+  }
 }

@@ -81,15 +81,21 @@ impl ChromeLayout {
         )
     }
 
+    pub fn resting_peek(&self) -> Rect {
+        resting_peek(
+            self.frame,
+            self.width,
+            self.height,
+            self.sidebar_width,
+            self.trailing,
+        )
+    }
+
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;
         };
-        let rest = if self.trailing {
-            self.width - self.frame.peek.left - peek.w
-        } else {
-            self.frame.peek.left
-        };
+        let rest = self.resting_peek().x;
         let travel = peek.w + PEEK_OVERRUN;
         if travel <= 0.0 {
             return 1.0;
@@ -100,6 +106,22 @@ impl ChromeLayout {
     pub fn sidebar_shows_address(&self) -> bool {
         self.layout == EffectiveLayout::ArcSidebar
     }
+}
+
+fn resting_peek(
+    frame: PageFrame,
+    width: f32,
+    height: f32,
+    sidebar_width: f32,
+    trailing: bool,
+) -> Rect {
+    let gap = frame.peek;
+    let x = if trailing {
+        width - gap.left - sidebar_width
+    } else {
+        gap.left
+    };
+    Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
 }
 
 fn ease(value: f32) -> f32 {
@@ -207,15 +229,16 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     };
     let mut light_spot = sidebar_rect.map(|rect| [rect.x + lights_center[0], lights_center[1]]);
     let peek_rect = (dock < 1.0 && peek > 0.0).then(|| {
-        let gap = frame.peek;
-        let travel = sidebar_width + PEEK_OVERRUN;
-        let shift = (1.0 - peek) * travel;
-        let x = if input.trailing {
-            width - gap.left - sidebar_width + shift
-        } else {
-            gap.left - shift
-        };
-        Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
+        let rest = resting_peek(frame, width, height, sidebar_width, input.trailing);
+        let shift = (1.0 - peek) * (sidebar_width + PEEK_OVERRUN);
+        Rect {
+            x: if input.trailing {
+                rest.x + shift
+            } else {
+                rest.x - shift
+            },
+            ..rest
+        }
     });
     if let Some(rect) = peek_rect
         && light_spot.is_none()

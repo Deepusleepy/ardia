@@ -43,8 +43,8 @@ fn server_bytes(replies: Vec<(u16, Vec<u8>)>, run: impl FnOnce()) -> Vec<(String
         let mut requests = Vec::new();
         for (status, body) in replies {
             let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
+                match accept_blocking_stream(&listener) {
+                    Ok(stream) => break stream,
                     Err(error)
                         if error.kind() == io::ErrorKind::WouldBlock
                             && Instant::now() < deadline =>
@@ -90,6 +90,20 @@ fn server_bytes(replies: Vec<(u16, Vec<u8>)>, run: impl FnOnce()) -> Vec<(String
     run();
     PORT.set(None);
     responder.join().unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn accepted_drive_stream_waits_for_its_read_timeout() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut stream = accept_blocking_stream(&listener).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let error = stream.read(&mut [0]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 #[test]

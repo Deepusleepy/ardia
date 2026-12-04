@@ -1132,7 +1132,9 @@ async fn import_profile_ready(
         if cancel.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
             return false;
         }
-        let _ = import_tick(PROFILE_POLL).await;
+        if import_tick(PROFILE_POLL).await.is_err() {
+            return false;
+        }
     }
 }
 

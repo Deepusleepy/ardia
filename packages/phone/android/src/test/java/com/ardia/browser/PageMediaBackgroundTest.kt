@@ -463,23 +463,59 @@ class PageMediaBackgroundTest {
     }
 
     @Test
-    fun theSamePlaybackResumingTakesItsCardBackFromABareItemWithItsNewReport() {
+    fun theSamePlaybackResumingTakesItsCardBackFromABareItemOnlyOnceItHasPlayedAgain() {
         val bench = Bench()
-        bench.heard("music")
-        bench.media("music", "playing", position = 4.0, playback = 7)
-        bench.media("music", "paused", position = 6.0, playback = 7)
+        bench.heard("video")
+        bench.media("video", "playing", position = 4.0, playback = 7)
+        bench.media("video", "paused", position = 6.0, playback = 7)
         bench.lingering()
         assertEquals(6_000L, bench.item!!.positionMs)
         bench.pass(1_000)
-        bench.heard("music")
+        bench.heard("video")
         assertTrue(bench.item!!.bare)
         bench.pass(1_000)
         bench.lingering()
         assertTrue(bench.item!!.bare)
         bench.pass(1_000)
-        bench.media("music", "paused", position = 9.0, playback = 7)
+        bench.media("video", "paused", position = 40.0, playback = 7)
+        assertTrue(bench.item!!.bare)
+        bench.media("video", "playing", position = 40.0, playback = 8)
+        bench.media("video", "paused", position = 41.0, playback = 7)
+        assertTrue(bench.item!!.bare)
+        bench.media("video", "playing", position = 41.0, playback = 7)
+        assertTrue(bench.item!!.bare)
+        bench.pass(1_000)
+        bench.media("video", "paused", position = 42.0, playback = 7)
         assertFalse(bench.item!!.bare)
-        assertEquals(9_000L, bench.item!!.positionMs)
+        assertEquals(42_000L, bench.item!!.positionMs)
+        val ended = Bench()
+        ended.heard("clip")
+        ended.media("clip", "playing", position = 190.0, playback = 3)
+        ended.media("clip", "paused", position = 191.0, playback = 3)
+        ended.lingering()
+        ended.pass(1_000)
+        ended.heard("clip")
+        ended.pass(1_000)
+        ended.lingering()
+        ended.media("clip", "playing", position = 191.0, playback = 3)
+        ended.media("clip", "paused", ended = true, position = 200.0, playback = 3)
+        assertFalse(ended.item!!.bare)
+        assertEquals(200_000L, ended.item!!.positionMs)
+    }
+
+    @Test
+    fun aPausedItemTheGraceKeepsIsNeverCarriedAgainByALaterSettle() {
+        val bench = Bench()
+        bench.heard("music")
+        bench.media("music", "playing", position = 4.0)
+        bench.lingering()
+        assertEquals(4_000L, bench.item!!.positionMs)
+        assertFalse(bench.item!!.playing)
+        bench.pass(5_000)
+        bench.background.fire()
+        assertEquals(4_000L, bench.item!!.positionMs)
+        bench.lingering()
+        assertEquals(4_000L, bench.item!!.positionMs)
     }
 
     @Test

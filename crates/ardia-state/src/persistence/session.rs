@@ -736,6 +736,28 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn the_windows_smoke_seed_keeps_control_on_and_every_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        let seed = json!({
+            "version": 2,
+            "profiles": {"default": {"createdAt": 1, "id": "default", "color": "#007AFF", "icon": null, "name": "Personal"}},
+            "profileOrder": ["default"],
+            "windows": [{"frame": [80, 80, 1080, 720], "incognito": false, "sidebarOpen": true, "createdAt": 1, "tabIds": [], "id": "smoke-w1", "profileId": "default", "activeTabIds": {}}],
+            "windowOrder": ["smoke-w1"],
+            "focusedWindowId": "smoke-w1",
+            "tabs": [], "groups": [], "splits": [], "closedTabs": [], "closedWindows": [], "closedGroups": [], "cleanedTabs": [],
+            "settings": {"onboardingCompleted": true, "warnBeforeClosingWindow": false, "warnBeforeClosingLastTab": false, "warnBeforeQuitting": false, "cliControl": true, "defaultProfileId": "default", "restoreSession": true}
+        });
+        data_dir
+            .write_atomic(SESSION, seed.to_string().as_bytes())
+            .unwrap();
+        let (data, report, _) = load_plain(&data_dir);
+        assert!(data.settings.cli_control, "cliControl was lost: {report:?}");
+        assert_eq!(report.dropped_rows, 0, "{report:?}");
+    }
+
     fn sample() -> Value {
         json!({
             "version": 11,

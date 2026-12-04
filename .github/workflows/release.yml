@@ -12,6 +12,10 @@ on:
         description: Dry run, a release candidate that publishes nothing
         type: boolean
         default: true
+      windows:
+        description: Build and ship the GPUI Windows installers (x64 and arm64).
+        type: boolean
+        default: false
       gpui_ref:
         description: The full 40-character commit SHA of the Mac app (crates/ardia-app) to build, the dispatched commit when empty. A full GPUI run from a main or release-tag push must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
         type: string
@@ -453,8 +457,18 @@ jobs:
           { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO|SKIP)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
 
+  windows:
+    needs: preflight
+    if: ${{ inputs.windows }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ inputs.version }}
+
   publish:
-    needs: [preflight, checks, sign, gpui-smoke]
+    needs: [preflight, checks, sign, gpui-smoke, windows]
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && needs.gpui-smoke.result == 'success' }}
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
@@ -468,6 +482,37 @@ jobs:
         with:
           name: release
           path: dist/${{ inputs.version }}
+      - if: needs.windows.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: windows-release-*
+          merge-multiple: true
+          path: dist/${{ inputs.version }}/windows
+      - name: Windows assets
+        env:
+          WINDOWS_REQUESTED: ${{ inputs.windows }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          windows="dist/$VERSION/windows"
+          if [ "$WINDOWS_REQUESTED" != "true" ]; then
+            echo "- Windows: not requested (dispatch with windows=true to ship the installers)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$WINDOWS_RESULT" != "success" ]; then
+            echo "::warning::the Windows job ended $WINDOWS_RESULT, so v$VERSION ships without the Windows installers"
+            echo "- Windows: skipped (the windows job ended $WINDOWS_RESULT)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            for file in "Ardia-$VERSION-windows-x64-setup.exe" "Ardia-$VERSION-windows-arm64-setup.exe" "Ardia-$VERSION-windows-source.tar.xz"; do
+              [ -f "$windows/$file" ] && [ -f "$windows/$file.sha256" ] || { echo "::error::$windows has no $file or its .sha256, so v$VERSION can't ship the Windows installers beside their engine's source"; exit 1; }
+            done
+            [ -f "$windows/Ardia.build.json" ] || { echo "::error::$windows has no Ardia.build.json"; exit 1; }
+            stamped=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$windows/Ardia.build.json") || { echo "::error::$windows/Ardia.build.json doesn't read"; exit 1; }
+            [ "$stamped" = "$VERSION" ] || { echo "::error::the Windows installers are Ardia $stamped, not $VERSION"; exit 1; }
+            for file in "Ardia-$VERSION-windows-x64-setup.exe" "Ardia-$VERSION-windows-arm64-setup.exe" "Ardia-$VERSION-windows-source.tar.xz"; do
+              awk -v name="$file" '{ hash = substr($0, 1, 64); named = (length(hash) == 64 && hash !~ /[^0-9a-f]/ && substr($0, 65, 1) == " " && substr($0, 66, 1) ~ /[ *]/ && substr($0, 67) == name) } END { exit !(NR == 1 && named) }' "$windows/$file.sha256" \
+                || { echo "::error::$file.sha256 isn't one checksum line naming $file, so v$VERSION isn't tagged"; exit 1; }
+            done
+            (cd "$windows" && shasum -a 256 -c --quiet "Ardia-$VERSION-windows-x64-setup.exe.sha256" "Ardia-$VERSION-windows-arm64-setup.exe.sha256" "Ardia-$VERSION-windows-source.tar.xz.sha256") || { echo "::error::the Windows files don't match their .sha256 files, so v$VERSION isn't tagged"; exit 1; }
+            echo "- Windows: x64 and arm64 installers with the engine's source" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: The app's symbols
         run: |
           for file in "dist/$VERSION/Ardia-$VERSION-symbols.tar.xz" "dist/$VERSION/Ardia-$VERSION-uuids.txt"; do

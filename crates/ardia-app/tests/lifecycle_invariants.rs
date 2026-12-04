@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ALLOWED_THREAD_SLEEP_FILES: &[(&str, usize)] = &[
-    ("crates/ardia-app/src/calendar.rs", 1),
     ("crates/ardia-app/src/context_menu_share.rs", 1),
     ("crates/ardia-app/src/control_decide.rs", 1),
     ("crates/ardia-app/src/control_events.rs", 2),
@@ -25,7 +24,6 @@ const ALLOWED_THREAD_SLEEP_FILES: &[(&str, usize)] = &[
     ("crates/ardia-app/src/shutdown_watchdog.rs", 1),
     ("crates/ardia-app/src/symbols.rs", 1),
     ("crates/ardia-app/src/sync_engine/mod.rs", 2),
-    ("crates/ardia-app/src/tab_lifecycle.rs", 1),
     ("crates/ardia-app/src/webkit/page_safety.rs", 1),
 ];
 

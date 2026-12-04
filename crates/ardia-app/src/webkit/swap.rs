@@ -322,7 +322,12 @@ impl AppCoordinator {
                     return;
                 }
                 drop(me);
-                let _ = timer(if visible { POLL } else { HIDDEN_POLL }).await;
+                if timer(if visible { POLL } else { HIDDEN_POLL })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             }
         });
     }

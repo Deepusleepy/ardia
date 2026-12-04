@@ -516,7 +516,9 @@ pub(super) fn until_carried(key: site_data::CarryKey) -> LocalBoxFuture<'static,
     async move {
         let began = Instant::now();
         while site_data::carry_under_way(&key) && began.elapsed() < site_data::CARRY_DEADLINE {
-            let _ = sleeper(UNDER_WAY_POLL).await;
+            if sleeper(UNDER_WAY_POLL).await.is_err() {
+                break;
+            }
         }
         SiteDataCarry::default()
     }

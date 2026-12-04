@@ -956,6 +956,7 @@ impl AppCoordinator {
                 let changed = self.bridge.lock().media.book.set_pip(tab, active);
                 if changed {
                     self.signal.emit(HostTopics::PAGE);
+                    self.wake_lifecycle();
                 }
             }
             _ => {}
@@ -1169,6 +1170,7 @@ impl AppCoordinator {
         }
         if self.bridge.lock().media.book.set_pip(tab, false) {
             self.signal.emit(HostTopics::PAGE);
+            self.wake_lifecycle();
         }
     }
 

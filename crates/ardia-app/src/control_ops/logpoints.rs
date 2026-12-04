@@ -8,7 +8,7 @@ use ardia_state::TabId;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::devtools_inspect::Inspection;
+use super::devtools_inspect::{Inspection, SESSION_ENDED};
 use super::source_maps::{Resolver, generated_position_for, is_data_url, safe_whole, utf16_slice};
 use super::table::{Done, Run, SocketMethod};
 use super::targets::{STOPPED, Serving, tab_of, timer};
@@ -477,6 +477,9 @@ async fn place(
         column: target.column,
         original: target.original,
     };
+    if held.inspection.is_closed() {
+        return Err(ControlError::new("failed", SESSION_ENDED));
+    }
     held.logpoints.lock().push(logpoint.clone());
     if !serving.serving() {
         return Err(ControlError::new("failed", STOPPED));
@@ -640,6 +643,27 @@ fn clear(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     });
 }
 
+pub fn inspection_ended(session: i64) {
+    let entries: Vec<(Key, Rc<Held>)> = with_held(|held| {
+        held.iter()
+            .filter(|(_, h)| h.inspection.session() == session)
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect()
+    });
+    let ended: usize = entries.iter().map(|(_, h)| h.logpoints.lock().len()).sum();
+    for (key, entry) in entries {
+        release(&key, &entry);
+    }
+    if ended > 0 {
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        ardia_telemetry::counts::add_for(
+            consent.as_ref(),
+            "cli_devtools_logpoints_ended",
+            ended as u64,
+        );
+    }
+}
+
 pub fn drop_for(connection: u64) {
     let entries: Vec<(Key, Rc<Held>)> = with_held(|held| {
         held.iter()
@@ -660,7 +684,7 @@ pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "devtools.logpoint",
         mutates: true,
-        description: "Log an expression each time a line runs, without pausing the page, on a tab the command opened. url is the script's address or an original source path its source map names; the line is mapped through the map. Its console line starts with the answer's label. expression and condition run as the page's own JavaScript where the line runs, with the page's privileges, so they can change page state; keep them to reads. Logpoints end when this connection closes",
+        description: "Log an expression each time a line runs, without pausing the page, on a tab the command opened. url is the script's address or an original source path its source map names; the line is mapped through the map. Its console line starts with the answer's label. expression and condition run as the page's own JavaScript where the line runs, with the page's privileges, so they can change page state; keep them to reads. Logpoints end when this connection closes or the tab's inspection session ends",
         params: || {
             json!({ "type": "object", "properties": {
                 "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },

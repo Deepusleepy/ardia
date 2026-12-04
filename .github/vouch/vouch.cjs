@@ -59,7 +59,7 @@ const REVIEW_BOT_BLOCKS = [
   /<!--\s*This is an auto-generated comment\b[^>]*-->[\s\S]*?(?:<!--\s*end of auto-generated comment\b[^>]*-->|$)/gi,
 ];
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
-const GATED_WORKFLOWS = ["ios.yml", "android.yml", "linux-engine-fixtures.yml", "rust.yml", "gpui.yml", "engine-series.yml"];
+const GATED_WORKFLOWS = ["ios.yml", "android.yml", "linux-engine-fixtures.yml", "windows.yml", "rust.yml", "gpui.yml", "engine-series.yml"];
 const GATE_JOB = "gate";
 const ROUTE_JOB = "route";
 const NOT_BUILD_JOBS = [GATE_JOB, ROUTE_JOB];
@@ -551,9 +551,11 @@ async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {
       filter: "latest",
       per_page: 100,
     });
+    const buildJobs = jobs.filter((job) => !NOT_BUILD_JOBS.includes(job.name));
     const gateSkippedTheBuild =
       jobs.some((job) => job.name === GATE_JOB && job.conclusion === "success") &&
-      jobs.some((job) => !NOT_BUILD_JOBS.includes(job.name) && job.conclusion === "skipped");
+      buildJobs.length > 0 &&
+      buildJobs.every((job) => job.conclusion === "skipped");
     if (!gateSkippedTheBuild) continue;
     try {
       await write(session, () => github.rest.actions.reRunWorkflow({ ...repo, run_id: newest.id }));

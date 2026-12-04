@@ -166,6 +166,7 @@ mod platform {
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
+    const HISTORY_DONE: u32 = 0x10;
     const LATENCY: f64 = 0.2;
 
     #[link(name = "CoreServices", kind = "framework")]
@@ -185,6 +186,13 @@ mod platform {
         fn FSEventStreamInvalidate(stream: Stream);
         fn FSEventStreamRelease(stream: Stream);
         fn FSEventStreamGetLatestEventId(stream: Stream) -> u64;
+        fn FSEventsGetCurrentEventId() -> u64;
+        fn FSEventsCopyUUIDForDevice(dev: i32) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
     }
 
     unsafe extern "C" {
@@ -257,12 +265,12 @@ mod platform {
         let changed: Vec<_> = (0..count)
             .filter_map(|i| {
                 let path = unsafe { *paths.add(i) };
-                (!path.is_null()).then(|| {
-                    let flag = if flags.is_null() {
-                        0
-                    } else {
-                        unsafe { *flags.add(i) }
-                    };
+                let flag = if flags.is_null() {
+                    0
+                } else {
+                    unsafe { *flags.add(i) }
+                };
+                (!path.is_null() && flag & HISTORY_DONE == 0).then(|| {
                     (
                         PathBuf::from(std::ffi::OsStr::from_bytes(unsafe {
                             CStr::from_ptr(path).to_bytes()
@@ -294,7 +302,8 @@ mod platform {
                     .iter()
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
-                if !same && restart(inner, &mut state, &next) {
+                let asked_at = unsafe { FSEventsGetCurrentEventId() };
+                if !same && restart(inner, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             }
@@ -322,12 +331,26 @@ mod platform {
         state.stream = 0;
     }
 
-    fn restart(inner: &Inner, state: &mut State, roots: &[Root]) -> bool {
+    fn keeps_history(path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let uuid = unsafe { FSEventsCopyUUIDForDevice(meta.dev() as i32) };
+        if uuid.is_null() {
+            return false;
+        }
+        unsafe { CFRelease(uuid) };
+        true
+    }
+
+    fn restart(inner: &Inner, state: &mut State, roots: &[Root], asked_at: u64) -> bool {
         if roots.is_empty() {
             stop_stream(state);
             return true;
         }
-        let since = if state.stream != 0 {
+        let paths = stream_paths(roots);
+        let carried = if state.stream != 0 {
             let latest = unsafe { FSEventStreamGetLatestEventId(state.stream as Stream) };
             if latest != 0 {
                 latest
@@ -337,7 +360,12 @@ mod platform {
         } else {
             state.last_event
         };
-        let names: Vec<_> = stream_paths(roots)
+        let since = if paths.iter().any(|path| keeps_history(path)) {
+            carried.min(asked_at)
+        } else {
+            SINCE_NOW
+        };
+        let names: Vec<_> = paths
             .iter()
             .filter_map(|path| path.to_str().map(NSString::from_str))
             .collect();
@@ -413,7 +441,17 @@ mod platform {
             }
         }
 
+        #[cfg(test)]
+        pub(super) fn hold_queue(&self) -> std::sync::mpsc::Sender<()> {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            self.post(false, move |_| {
+                let _ = held.recv();
+            });
+            release
+        }
+
         pub fn watch(&self, paths: Vec<String>) {
+            let asked_at = unsafe { FSEventsGetCurrentEventId() };
             self.post(false, move |inner| {
                 let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
                 let mut state = inner.state.lock();
@@ -422,7 +460,7 @@ mod platform {
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
                 let missing = state.stream == 0 && !next.is_empty();
-                if (same && !missing) || restart(inner, &mut state, &next) {
+                if (same && !missing) || restart(inner, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             });
@@ -1268,18 +1306,32 @@ mod tests {
             let _ = tx.lock().send(paths);
         }));
         let watched = folder.to_str().unwrap().to_owned();
-        watcher.watch(vec![watched.clone()]);
-        assert!(watcher.watching());
-        let mut got = None;
-        write_until_seen(
-            |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
-            || {
-                got = rx.try_recv().ok();
-                got.is_some()
-            },
-            "an event for the watched folder",
-        );
-        assert_eq!(got, Some(vec![watched.clone()]));
+        #[cfg(target_os = "macos")]
+        let got = {
+            let release = watcher.hold_queue();
+            watcher.watch(vec![watched.clone()]);
+            std::fs::write(folder.join("a.webloc"), "x").unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            release.send(()).unwrap();
+            assert!(watcher.watching());
+            rx.recv_timeout(EVENT_CEILING).expect("no event")
+        };
+        #[cfg(not(target_os = "macos"))]
+        let got = {
+            watcher.watch(vec![watched.clone()]);
+            assert!(watcher.watching());
+            let mut got = None;
+            write_until_seen(
+                |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
+                || {
+                    got = rx.try_recv().ok();
+                    got.is_some()
+                },
+                "an event for the watched folder",
+            );
+            got.unwrap()
+        };
+        assert_eq!(got, vec![watched.clone()]);
         watcher.watch(vec![watched]);
         assert!(watcher.watching());
         watcher.stop();

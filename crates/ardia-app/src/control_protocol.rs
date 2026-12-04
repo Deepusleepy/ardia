@@ -31,6 +31,25 @@ fn usable_id(id: &Value) -> bool {
     }
 }
 
+fn whole_numbers(value: &mut Value) -> bool {
+    match value {
+        Value::Number(number) if number.is_f64() => match number.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < (1u64 << 53) as f64 => {
+                *value = Value::from(f as i64);
+                true
+            }
+            _ => false,
+        },
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| whole_numbers(item) | changed),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |changed, item| whole_numbers(item) | changed),
+        _ => false,
+    }
+}
+
 pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
     let Ok(doc) = serde_json::from_slice::<Value>(line) else {
         return Err((
@@ -38,7 +57,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ControlError::new("bad_request", "The line isn't JSON."),
         ));
     };
-    let Value::Object(doc) = doc else {
+    let Value::Object(mut doc) = doc else {
         return Err((
             Value::Null,
             ControlError::new("bad_request", "A request is a JSON object."),
@@ -56,15 +75,20 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ),
         ));
     }
-    let Some(method) = doc.get("method").and_then(Value::as_str) else {
+    let Some(method) = doc.get("method").and_then(Value::as_str).map(str::to_owned) else {
         return Err((
             id,
             ControlError::new("bad_request", "A request needs a method."),
         ));
     };
-    let params = match doc.get("params") {
+    let params = match doc.remove("params") {
         None => Value::Object(Map::new()),
-        Some(params @ Value::Object(_)) => params.clone(),
+        Some(mut params @ Value::Object(_)) => {
+            if whole_numbers(&mut params) {
+                ardia_telemetry::counts::count("cli_whole_decimals");
+            }
+            params
+        }
         Some(_) => {
             return Err((
                 id,
@@ -72,11 +96,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ));
         }
     };
-    Ok(Request {
-        id,
-        method: method.to_owned(),
-        params,
-    })
+    Ok(Request { id, method, params })
 }
 
 pub fn hello(version: &str) -> Value {
@@ -785,6 +805,15 @@ mod tests {
         );
         let ok = parse_request(br#"{"id":9007199254740991,"method":"status"}"#).expect("ok");
         assert_eq!(ok.params, json!({}));
+        let whole = parse_request(
+            br#"{"id":3,"method":"devtools.send","params":{"session":3.0,"at":[20.0,-0.0,1.5],"far":1e300,"top":9007199254740991.0,"under":0.9999999999999999}}"#,
+        )
+        .expect("ok");
+        assert_eq!(whole.params["session"].as_i64(), Some(3));
+        assert_eq!(whole.params["at"], json!([20, 0, 1.5]));
+        assert_eq!(whole.params["far"], json!(1e300));
+        assert_eq!(whole.params["top"].as_i64(), Some(9_007_199_254_740_991));
+        assert_eq!(whole.params["under"], json!(0.9999999999999999));
     }
 
     #[test]

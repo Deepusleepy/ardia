@@ -1482,17 +1482,29 @@ impl AppCoordinator {
         };
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
-            if let Some(listed) = state.tab(known.as_str()) {
+            let needs_slot = {
                 let mut bridge = self.bridge.lock();
-                let current_profile = bridge.profiles.engine_of(&listed.profile_id);
-                let tab_profile = bridge.tab_profiles.get(&known).copied();
-                let is_shown = state
-                    .window(listed.window_id.as_str())
-                    .is_some_and(|w| crate::reconcile::shown_tabs(&state, w).contains(&known));
-                if is_shown && current_profile.is_some() && current_profile == tab_profile {
-                    bridge.stale_profile_recoveries.remove(&listed.profile_id);
+                if let Some(listed) = state.tab(known.as_str()) {
+                    let current_profile = bridge.profiles.engine_of(&listed.profile_id);
+                    let tab_profile = bridge.tab_profiles.get(&known).copied();
+                    let is_shown = state
+                        .window(listed.window_id.as_str())
+                        .is_some_and(|w| crate::reconcile::shown_tabs(&state, w).contains(&known));
+                    if is_shown && current_profile.is_some() && current_profile == tab_profile {
+                        bridge.stale_profile_recoveries.remove(&listed.profile_id);
+                    }
                 }
-            }
+                let wanted_slot = bridge
+                    .page_slots
+                    .get(&state_window)
+                    .is_some_and(|slots| slots.iter().any(|(listed, _)| listed == &known));
+                let visible_slot = bridge
+                    .placed_slots
+                    .get(&state_window)
+                    .and_then(|slots| slots.get(&tab))
+                    .is_some_and(crate::reconcile::SlotPlacement::is_visible);
+                wanted_slot && !visible_slot
+            };
             self.flush_hard_reload(&known, tab, false);
             let moved = state
                 .tab(known.as_str())
@@ -1513,6 +1525,8 @@ impl AppCoordinator {
                     window: state_window,
                     index,
                 });
+            } else if needs_slot {
+                self.mark_dirty();
             }
             return;
         }
@@ -2362,6 +2376,7 @@ impl AppCoordinator {
                 ..PageUpdate::default()
             },
         });
+        self.wake_lifecycle();
         self.mark_dirty();
     }
 

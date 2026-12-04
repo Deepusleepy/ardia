@@ -9,7 +9,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -18,14 +20,17 @@ import com.ardia.browser.DownloadFailure
 import com.ardia.browser.DownloadOutcome
 import com.ardia.browser.DownloadProgress
 import com.ardia.browser.PageDownload
+import java.util.UUID
 
-class DownloadNotifications(private val context: Context) {
+class DownloadNotifications(context: Context, private val fileVisible: (Uri) -> Boolean = { DownloadedFiles.file(context, it.toString()) != null }) {
     private val app: Context = context.applicationContext ?: context
+    private val launchId = UUID.randomUUID()
     private val known = LinkedHashMap<Long, NoticeDownload>()
     private val running = LinkedHashMap<Long, NoticeDownload>()
     private val shownSteps = HashMap<Long, Int>()
     private val totals = HashMap<Long, Long>()
     private val finishedPrivate = HashMap<Long, String?>()
+    private val completedUris = LinkedHashMap<String, String>()
 
     fun started(id: Long, download: PageDownload, pageId: String) = synchronized(this) {
         val notice = NoticeDownload(id, download.fileName, download.url, pageId, download.isPrivate, download.privateSession)
@@ -33,8 +38,8 @@ class DownloadNotifications(private val context: Context) {
         trimKnown()
         running[id] = notice
         download.contentLength.takeIf { it > 0 }?.let { totals[id] = it }
-        post(DownloadNotices.running(notice, 0, totals[id]), id)
         postSummary()
+        post(DownloadNotices.running(notice, 0, totals[id]), id)
     }
 
     fun progressed(list: List<DownloadProgress>) = synchronized(this) {
@@ -58,7 +63,15 @@ class DownloadNotifications(private val context: Context) {
         when (outcome) {
             is DownloadOutcome.Finished -> {
                 val uri = outcome.uri
-                if (uri == null) cancel(id) else post(DownloadNotices.done(notice, outcome.fileName, total), id, uri.toString(), outcome.fileName)
+                if (uri == null || !fileVisible(uri)) {
+                    cancel(id)
+                } else {
+                    val file = uri.toString()
+                    val completion = DownloadNotices.done(notice, outcome.fileName, total)
+                    completedUris[downloadTag(id)] = file
+                    while (completedUris.size > KEEP_KNOWN) completedUris.remove(completedUris.keys.first())
+                    post(completion, id, file, outcome.fileName)
+                }
             }
             is DownloadOutcome.Failed -> {
                 if (outcome.reason == DownloadFailure.PrivateSessionEnded) {
@@ -76,8 +89,33 @@ class DownloadNotifications(private val context: Context) {
         shownSteps.remove(id)
         totals.remove(id)
         known.remove(id)
+        finishedPrivate.remove(id)
         cancel(id)
         postSummary()
+    }
+
+    fun dismiss(id: Long) = synchronized(this) {
+        if (!running.containsKey(id)) {
+            known.remove(id)
+            finishedPrivate.remove(id)
+            cancel(id)
+        }
+    }
+
+    fun dismissFile(uri: Uri) = synchronized(this) {
+        val file = uri.toString()
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return@synchronized
+        val keys = completedUris.filterValues { it == file }.keys.map { it to DOWNLOAD_ID }.toMutableSet()
+        runCatching { manager.activeNotifications }.getOrNull()?.forEach { notice ->
+            val tag = notice.tag ?: return@forEach
+            if ((tag == LEGACY_TAG || tag.startsWith(DOWNLOAD_TAG_PREFIX)) && notice.notification.extras.getString(EXTRA_URI) == file) {
+                keys.add(tag to notice.id)
+            }
+        }
+        for ((tag, id) in keys) {
+            completedUris.remove(tag)
+            runCatching { manager.cancel(tag, id) }
+        }
     }
 
     fun endPrivateSession(session: String?) = synchronized(this) {
@@ -96,6 +134,17 @@ class DownloadNotifications(private val context: Context) {
 
     fun download(id: Long): NoticeDownload? = synchronized(this) { known[id] }
 
+    internal fun downloadTag(id: Long): String = "$DOWNLOAD_TAG_PREFIX$launchId:$id"
+
+    internal fun acceptAction(id: Long, intent: Intent): Boolean {
+        val tag = intent.categories?.singleOrNull() ?: return false
+        if (tag == downloadTag(id)) return true
+        if (tag.startsWith(DOWNLOAD_TAG_PREFIX) && tag.endsWith(":$id")) {
+            runCatching { NotificationManagerCompat.from(app).cancel(tag, DOWNLOAD_ID) }
+        }
+        return false
+    }
+
     private fun trimKnown() {
         while (known.size > KEEP_KNOWN) known.remove(known.keys.first())
     }
@@ -103,23 +152,32 @@ class DownloadNotifications(private val context: Context) {
     private fun postSummary() {
         val summary = DownloadNotices.summary(running.values.toList())
         if (summary == null) {
-            runCatching { NotificationManagerCompat.from(app).cancel(DownloadNotices.SUMMARY_TAG, DownloadNotices.SUMMARY_ID) }
+            runCatching { NotificationManagerCompat.from(app).cancel(SUMMARY_TAG, SUMMARY_ID) }
             return
         }
         post(summary, null)
     }
 
     private fun cancel(id: Long) {
-        runCatching { NotificationManagerCompat.from(app).cancel(DownloadNotices.TAG, DownloadNotices.noticeId(id)) }
+        val tag = downloadTag(id)
+        completedUris.remove(tag)
+        runCatching { NotificationManagerCompat.from(app).cancel(tag, DOWNLOAD_ID) }
     }
 
     private fun post(notice: DownloadNotice, downloadId: Long?, uri: String? = null, fileName: String? = null) {
         if (!shown(app)) return
-        val notification = build(app, notice, downloadId, uri, fileName) ?: return
-        runCatching { NotificationManagerCompat.from(app).notify(notice.tag, notice.id, notification) }
+        val tag = downloadId?.let(::downloadTag) ?: SUMMARY_TAG
+        val id = if (downloadId == null) SUMMARY_ID else DOWNLOAD_ID
+        val notification = build(app, notice, tag, downloadId, uri, fileName)
+        runCatching { NotificationManagerCompat.from(app).notify(tag, id, notification) }
     }
 
     companion object {
+        private const val LEGACY_TAG = "ardia-download"
+        private const val DOWNLOAD_TAG_PREFIX = "$LEGACY_TAG:"
+        private const val DOWNLOAD_ID = 2
+        internal const val SUMMARY_TAG = "ardia-download-summary"
+        private const val SUMMARY_ID = 1
         private const val KEEP_KNOWN = 64
         private const val PREFERENCES = "ardia-download-notifications"
         private const val ASKED = "asked"
@@ -161,7 +219,7 @@ class DownloadNotifications(private val context: Context) {
 
         private const val ASK_REQUEST = 4217
 
-        fun build(context: Context, notice: DownloadNotice, downloadId: Long?, uri: String?, fileName: String?): Notification? {
+        private fun build(context: Context, notice: DownloadNotice, tag: String, downloadId: Long?, uri: String?, fileName: String?): Notification {
             val builder = NotificationCompat.Builder(context, DownloadNotices.CHANNEL)
                 .setSmallIcon(iconOf(notice.icon))
                 .setContentTitle(notice.title)
@@ -195,15 +253,18 @@ class DownloadNotifications(private val context: Context) {
             }
             val redacted = notice.publicTitle != null && !notice.isSummary
             when (notice.tap) {
-                NoticeTap.OpenFile -> if (uri != null && downloadId != null) builder.setContentIntent(openIntent(context, notice.id, downloadId, uri, fileName.orEmpty(), redacted))
-                NoticeTap.OpenApp -> launchIntent(context, notice.id)?.let(builder::setContentIntent)
+                NoticeTap.OpenFile -> if (uri != null && downloadId != null) {
+                    builder.addExtras(Bundle().apply { putString(EXTRA_URI, uri) })
+                    builder.setContentIntent(openIntent(context, tag, downloadId, uri, fileName.orEmpty(), redacted))
+                }
+                NoticeTap.OpenApp -> launchIntent(context, tag)?.let(builder::setContentIntent)
                 NoticeTap.None -> Unit
             }
             for (action in notice.actions) {
                 val id = downloadId ?: continue
                 when (action) {
-                    NoticeAction.Cancel -> builder.addAction(0, "Cancel", actionIntent(context, ACTION_CANCEL, notice.id, id, redacted))
-                    NoticeAction.Retry -> builder.addAction(0, "Retry", actionIntent(context, ACTION_RETRY, notice.id, id, redacted))
+                    NoticeAction.Cancel -> builder.addAction(0, "Cancel", actionIntent(context, ACTION_CANCEL, tag, id, redacted))
+                    NoticeAction.Retry -> builder.addAction(0, "Retry", actionIntent(context, ACTION_RETRY, tag, id, redacted))
                 }
             }
             return builder.build()
@@ -215,30 +276,32 @@ class DownloadNotifications(private val context: Context) {
             NoticeIcon.Failed -> android.R.drawable.stat_notify_error
         }
 
-        private fun actionIntent(context: Context, action: String, request: Int, downloadId: Long, redacted: Boolean): PendingIntent {
+        private fun actionIntent(context: Context, action: String, tag: String, downloadId: Long, redacted: Boolean): PendingIntent {
             val intent = Intent(context, DownloadNoticeReceiver::class.java)
                 .setAction(action)
                 .setPackage(context.packageName)
+                .addCategory(tag)
                 .putExtra(EXTRA_DOWNLOAD, downloadId)
                 .putExtra(EXTRA_PRIVATE, redacted)
-            return PendingIntent.getBroadcast(context, request * 4 + if (action == ACTION_CANCEL) 1 else 2, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
 
-        private fun openIntent(context: Context, request: Int, downloadId: Long, uri: String, fileName: String, redacted: Boolean): PendingIntent {
+        private fun openIntent(context: Context, tag: String, downloadId: Long, uri: String, fileName: String, redacted: Boolean): PendingIntent {
             val intent = Intent(context, DownloadOpenActivity::class.java)
                 .setPackage(context.packageName)
+                .addCategory(tag)
                 .putExtra(EXTRA_DOWNLOAD, downloadId)
                 .putExtra(EXTRA_URI, uri)
                 .putExtra(EXTRA_FILE_NAME, fileName)
                 .putExtra(EXTRA_PRIVATE, redacted)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            return PendingIntent.getActivity(context, request * 4 + 3, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
 
-        private fun launchIntent(context: Context, request: Int): PendingIntent? {
+        private fun launchIntent(context: Context, tag: String): PendingIntent? {
             val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            return PendingIntent.getActivity(context, request * 4, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            launch.addCategory(tag).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            return PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
     }
 }

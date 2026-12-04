@@ -1,5 +1,7 @@
 #include "ardia/linux/ac_linux_app_core.h"
 
+#include "ardia/linux/ac_linux_app_call.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -294,8 +296,8 @@ std::optional<std::string> QuestionExchange::Ask(
       registry->open.erase(token);
     }
   } close_guard{&registry, token};
-  handler(context, payload.c_str(), &QuestionExchange::OnAnswer,
-          reinterpret_cast<void*>(token));
+  CallIntoApp(handler, context, payload.c_str(), &QuestionExchange::OnAnswer,
+              reinterpret_cast<void*>(token));
   {
     std::lock_guard<std::mutex> lock(registry.mutex);
     registry.open.erase(token);

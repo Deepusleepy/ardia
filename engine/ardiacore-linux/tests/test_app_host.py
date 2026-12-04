@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,102 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
 
 }
 '''
+
+
+APP_POINTER_TYPES = r'(?:ArdiaEngine(?:Reply|EventSink|Task|FdReady|Ask)|ArdiaApp\w+Function)'
+APP_ENTRY_POINTS = {'abi_version_fn', 'start_fn', 'stop_fn_', 'failure_text_fn_', 'event_sink_'}
+NON_CODE = re.compile(
+    r'(\b\d[\w.\']*)|//[^\n]*|/\*.*?\*/|R"(\w*)\(.*?\)\2"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'', re.S)
+APP_POINTER_NAMES = (
+    r'(?:const\s+)?' + APP_POINTER_TYPES + r'[\s*&]+(\w+)\s*(?=[=;,)({])',
+    r'\b(\w+)\s*=(?:\s*\()*\s*(?:reinterpret_cast|static_cast)\s*<\s*(?:const\s+)?' + APP_POINTER_TYPES,
+    r'\b(\w+)\s*=(?:\s*\()*\s*\(\s*(?:const\s+)?' + APP_POINTER_TYPES + r'\s*\)',
+)
+WRAPPER_DECLARATION = re.compile(
+    r'\s*(?:const\s+)?(?:' + APP_POINTER_TYPES + r'|std::unique_ptr<AppReply>|AppReply)\s+')
+CONSTRUCTOR_COLON = re.compile(r'\)\s*(?:noexcept\s*)?(?<!:):(?!:)')
+CONSTRUCTOR_BODY = re.compile(r'\s*\{')
+INITIALIZER_NAME = re.compile(r'\s*\w+\s*')
+COMMA = re.compile(r'\s*,')
+PLAIN_ARGUMENT = re.compile(r'\(\s*(?:\w+|std::exchange\(\s*[\w.]+\s*,\s*nullptr\s*\))\s*\)')
+
+
+def opening_of(code, close):
+    depth = 0
+    for index in range(close, -1, -1):
+        depth += (code[index] == code[close]) - (code[index] == {')': '(', '}': '{'}[code[close]])
+        if depth == 0:
+            return index
+    return -1
+
+
+def initializer_end(code, index):
+    name = INITIALIZER_NAME.match(code, index)
+    if not name or code[name.end():name.end() + 1] not in ('(', '{'):
+        return -1
+    depth = 0
+    for end in range(name.end(), len(code)):
+        depth += (code[end] in '({') - (code[end] in ')}')
+        if code[end] == ';':
+            return -1
+        if depth == 0:
+            return end + 1
+    return -1
+
+
+def follows_constructor_head(statement):
+    for head in CONSTRUCTOR_COLON.finditer(statement):
+        index = head.end()
+        while index >= 0 and statement[index:].strip():
+            end = initializer_end(statement, index)
+            comma = COMMA.match(statement, end) if end >= 0 else None
+            index = comma.end() if comma else -1
+        if index >= 0:
+            return True
+    return False
+
+
+def precedes_constructor_body(code, index):
+    while not CONSTRUCTOR_BODY.match(code, index):
+        comma = COMMA.match(code, index)
+        index = initializer_end(code, comma.end()) if comma else -1
+        if index < 0:
+            return False
+    return True
+
+
+def statement_before(code, position):
+    index = position - 1
+    while index >= 0 and code[index] not in ';{':
+        opening = opening_of(code, index) if code[index] in ')}' else index
+        braced = (re.search(r'\w\s*$', code[max(opening - 80, 0):max(opening, 0)]) and ';' not in code[opening:index]
+                  and re.match(r'\s*,', code[index + 1:position]))
+        if opening < 0 or (code[index] == '}' and not braced):
+            break
+        index = opening - 1
+    return code[index + 1:position]
+
+
+def direct_app_calls(source):
+    code = NON_CODE.sub(lambda match: match.group(1) or re.sub(r'[^\n]', ' ', match.group(0)), source)
+    names = APP_ENTRY_POINTS | {name for pattern in APP_POINTER_NAMES for name in re.findall(pattern, code)}
+    call = re.compile(r'\b(?:' + '|'.join(sorted(names)) + r')(?:\s*\))*\s*(?=\()')
+    lines = set()
+    for match in call.finditer(code):
+        bare = ')' not in match.group()
+        condition = -1 if bare else opening_of(code, match.start() + match.group().rindex(')'))
+        if condition >= 0 and re.search(r'\b(?:if|while|for|switch|catch)\s*$', code[max(condition - 20, 0):condition]):
+            continue
+        statement = statement_before(code, match.start())
+        declaration = re.match(r'(\((?:[^;]*)\))\s*;', code[match.end():])
+        argument = PLAIN_ARGUMENT.match(code, match.end())
+        wrapped = bool(bare and WRAPPER_DECLARATION.fullmatch(statement) and declaration
+                       and not call.search(declaration.group(1)))
+        initialized = bool(bare and argument and follows_constructor_head(statement)
+                           and precedes_constructor_body(code, argument.end()))
+        if not (wrapped or initialized):
+            lines.add(code.count('\n', 0, match.start()) + 1)
+    return sorted(lines)
 
 
 class LinuxAppHostTests(unittest.TestCase):
@@ -119,6 +216,97 @@ class LinuxAppHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
 
+    def test_every_call_into_the_app_library_skips_cfi(self):
+        helper = (LINUX / 'ac_linux_app_call.h').read_text()
+        self.assertIn('clang::no_sanitize("cfi-icall")', helper)
+        self.assertIn('gnu::noinline', helper)
+        self.assertIn('CallIntoApp(Function function', helper)
+        for name in ('ac_linux_app_host.cc', 'ac_linux_app_core.cc', 'ac_linux_fd_watch.cc'):
+            calls = direct_app_calls((LINUX / name).read_text())
+            self.assertEqual(calls, [], f'{name} calls app pointers directly at lines {calls}; '
+                             'call them through CallIntoApp so cfi-icall does not trap on a pointer from dlsym')
+
+    def test_the_cfi_guard_flags_every_direct_call_it_does_not_explicitly_allow(self):
+        source = """
+void Api(ArdiaEngineReply reply, ArdiaEngineFdReady ready, const ArdiaEngineTask& done, ArdiaEngineTask incoming);
+event_sink_(context, "t", "{}");
+source->ready(nullptr, 1, 2);
+this->event_sink_(nullptr, "t", "{}");
+quiet ? Skip() : event_sink_(nullptr, "t", "{}");
+Note(context, event_sink_(context, "t", "{}"));
+switch (code) { case (Code()): stop_fn_(); }
+static_assert(ok && abi_version_fn());
+bool flag = (ok && abi_version_fn());
+    : version(ok && abi_version_fn()) {}
+auto Run(bool ok) -> struct Result { if (ok && abi_version_fn()) return {}; }
+void Fire() const & { done(nullptr); }
+Holder(ArdiaEngineReply callback) : callback_(callback(nullptr, "{}")) {}
+for (ArdiaEngineTask step = Next(); step; step(nullptr)) {}
+for (int i = 0; abi_version_fn() > i; ++i) {}
+ArdiaEngineTask task(incoming); task(nullptr);
+ArdiaEngineTask listed{incoming}; listed(nullptr);
+low<true> abi_version_fn();
+AppReply wrapped(stop_fn_());
+ArdiaEngineTask nested(abi_version_fn());
+    : ready(ready(nullptr, 1, 2)),
+stop_fn_
+();
+void F(ArdiaEngineTask task) {
+  task(context),
+  Finish(); }
+void G(ArdiaEngineTask task) {
+  task(context)
+; }
+auto stop = reinterpret_cast<ArdiaAppStopFunction>(dlsym(h, "x")); stop();
+Check(1'000, (task(0), 2'000));
+Entry(int fd) : fd_(fd) { switch (fd) { case (Code()): task(context), Finish(); } }
+(task)(nullptr);
+((task))(nullptr);
+(*task)(nullptr);
+auto stop = (reinterpret_cast<ArdiaAppStopFunction>(p)); stop();
+std::move(task)(nullptr);
+void H(ArdiaEngineTask task) { if (ok) { Run(); } else { Skip(); } task(context), Finish(); }
+if (task) (task)(nullptr);
+while (ok) ((task))(nullptr);
+Entry(ArdiaEngineTask task) : task_(task), fd_{Fd{RawFd{task(0)}}} {}
+Entry(ArdiaEngineTask task) : fd_(Fd(Raw(Wrap(task(0))))), task_(task) {}
+"""
+        self.assertEqual(direct_app_calls(source), list(range(3, 24)) + [26, 29, 31, 32] + list(range(33, 44)))
+
+    def test_the_cfi_guard_allows_call_into_app_wrapper_declarations_and_plain_member_initializers(self):
+        source = """
+void Api(ArdiaEngineReply reply, ArdiaEngineFdReady ready, ArdiaEngineTask incoming);
+CallIntoApp(event_sink_, context, "t", "{}");
+CallIntoApp(source->ready, nullptr, 1, 2);
+const uint32_t app_abi = abi_version_fn ? CallIntoApp(abi_version_fn) : 1u;
+AppReply reply(reply_cb, context, inline_flag);
+std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
+ArdiaEngineTask task(incoming);
+const ArdiaEngineFdReady watcher(ready);
+ArdiaEngineTask task_ = nullptr;
+Entry(ArdiaEngineTask task) : fd_{0}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_{Fd{0}}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_{Fd{RawFd{0}}}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_(Fd{RawFd{0}}), task_(task) {}
+Entry(ArdiaEngineTask task) : fd_{Fd(0)}, task_(task) {}
+Entry(ArdiaEngineTask task) : fd_(Fd{Raw(Wrap{0})}), size_{Size(Fd{1})},
+      task_(task) {}
+Entry(ArdiaEngineTask task) : task_(task), fd_{Fd{RawFd{0}}} {}
+Entry(ArdiaEngineTask task) : size_(Size(Wrap(Raw(1)))), task_(task), fd_(Fd(Raw(Wrap(0)))) {}
+void Guarded(ArdiaEngineTask task) { if (task) (void)CallIntoApp(task, nullptr); }
+Entry(ArdiaEngineTask task, int) : fd_{0},
+      task_(task),
+      size_{1}, flag_(true) {}
+Entry(ArdiaEngineFdReady ready, Entry&& other) noexcept
+    : fd_(0),
+      ready(ready),
+      stop_fn_(nullptr),
+      callback_(std::exchange(other.callback_, nullptr)),
+      context_{nullptr} {}
+Log("stop_fn_(now)", 'x', 1'000);
+"""
+        self.assertEqual(direct_app_calls(source), [])
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
@@ -145,7 +333,7 @@ class LinuxAppHostTests(unittest.TestCase):
             '&ApiSetDisplayDispatch',
         ):
             self.assertIn(slot, host)
-        self.assertIn('stop_fn_()', host)
+        self.assertIn('CallIntoApp(stop_fn_)', host)
         self.assertIn('blocked_content::UrlListManager::Observer', host)
         self.assertNotIn('PopupBlockerTabHelper::Observer', host)
         self.assertIn('#include "chrome/browser/lifetime/application_lifetime.h"', host)

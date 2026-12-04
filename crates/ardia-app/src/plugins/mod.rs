@@ -288,10 +288,15 @@ impl PluginEnv for CoordinatorEnv {
             return done(None);
         };
         let (tab, script) = (tab.clone(), script.to_owned());
-        coordinator.post(move |c| {
+        let start = move |c: &AppCoordinator| {
             let read = c.evaluate_page_within(&tab, &script, PAGE_EVALUATE_DEADLINE);
             c.spawn(async move { done(read.await) });
-        });
+        };
+        if coordinator.on_main_thread() {
+            start(&coordinator);
+        } else {
+            coordinator.post(start);
+        }
     }
 
     fn document_of(&self, tab: &TabId) -> Option<i32> {

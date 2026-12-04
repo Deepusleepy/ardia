@@ -46,6 +46,35 @@ public struct DownloadActivityAttributes: Codable, Hashable, Sendable {
 extension DownloadActivityAttributes: ActivityAttributes {}
 #endif
 
+@MainActor
+public final class DownloadNoticePosting {
+  private var pending: [UUID: Bool] = [:]
+
+  public init() {}
+
+  public func begin(_ id: UUID) {
+    pending[id] = true
+  }
+
+  public func dismiss(_ ids: [UUID], remove: ([UUID]) -> Void) {
+    for id in ids where pending[id] != nil { pending[id] = false }
+    if !ids.isEmpty { remove(ids) }
+  }
+
+  public func post(_ id: UUID, add: () async -> Bool, remove: ([UUID]) -> Void) async -> Bool? {
+    guard pending[id] == true else {
+      pending[id] = nil
+      return nil
+    }
+    let posted = await add()
+    guard pending.removeValue(forKey: id) == true else {
+      remove([id])
+      return nil
+    }
+    return posted
+  }
+}
+
 public enum DownloadNotices {
   public static let privateTitle = "Incognito download"
   public static let completeTitle = "Download complete"

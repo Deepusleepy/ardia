@@ -34,6 +34,8 @@ struct FakePlugins {
     panel: Mutex<SidePanelState>,
     toolbar: Mutex<Vec<ToolbarEntry>>,
     popover: Mutex<Option<PluginPopover>>,
+    command: Mutex<Option<super::model::CommandView>>,
+    consent: Mutex<Option<super::model::ConsentRequest>>,
 }
 
 impl FakePlugins {
@@ -95,7 +97,17 @@ impl PluginHost for FakePlugins {
 
     fn answer_consent(&self, _: super::model::ConsentOwner, id: u64, confirm: bool) -> bool {
         self.calls.lock().push(Call::Consent(id, confirm));
+        *self.consent.lock() = None;
         true
+    }
+    fn command_view(&self, _: &WindowId) -> Option<super::model::CommandView> {
+        self.command.lock().clone()
+    }
+    fn close_command_view(&self, _: &WindowId) {
+        *self.command.lock() = None;
+    }
+    fn consent(&self) -> Option<super::model::ConsentRequest> {
+        self.consent.lock().clone()
     }
 
     fn popover(&self, _: &WindowId) -> Option<PluginPopover> {
@@ -435,6 +447,63 @@ fn cancelling_an_install_press_does_not_steal_consent_keyboard_focus(cx: &mut Te
     cx.simulate_keystrokes("tab space");
     cx.run_until_parked();
     assert_eq!(fake.calls(), vec![Call::Consent(1, false)]);
+}
+
+#[gpui::test]
+fn escape_closes_the_plugin_command_sheet_while_it_has_the_keyboard(cx: &mut TestAppContext) {
+    let browser = crate::tests::support::Browser::open(cx);
+    let fake = Arc::new(FakePlugins::default());
+    *fake.tree.lock() = Some(
+        check_plugin_node(&json!({"type": "Detail", "props": {"markdown": "# Hi"}}))
+            .expect("a valid tree"),
+    );
+    *fake.command.lock() = Some(super::model::CommandView {
+        plugin: "notes".into(),
+        view: "main".into(),
+        title: "Notes".into(),
+        icon: String::new(),
+        command: "open".into(),
+    });
+    let plugins: Arc<dyn PluginHost> = fake.clone();
+    browser.host.set_plugins(Some(plugins));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "plugin-command-sheet").is_some());
+    browser.keys(cx, "escape");
+    assert!(
+        fake.command.lock().is_none(),
+        "Escape closes the command sheet"
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_plugin_consent_in_the_browser_window(cx: &mut TestAppContext) {
+    use super::model::{ConsentOwner, ConsentRequest, ConsentVerb};
+
+    let browser = crate::tests::support::Browser::open(cx);
+    let fake = Arc::new(FakePlugins::default());
+    *fake.consent.lock() = Some(ConsentRequest {
+        id: 4,
+        name: "probe".into(),
+        hash: "h".into(),
+        owner: ConsentOwner::Window,
+        title: None,
+        icon: None,
+        description: None,
+        verb: ConsentVerb::Install,
+        changed: false,
+        lines: Vec::new(),
+    });
+    let plugins: Arc<dyn PluginHost> = fake.clone();
+    browser.host.set_plugins(Some(plugins));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "plugin-consent").is_some());
+    browser.keys(cx, "tab");
+    browser.keys(cx, "escape");
+    assert_eq!(
+        fake.calls(),
+        vec![Call::Consent(4, false)],
+        "Escape answers Cancel"
+    );
 }
 
 #[gpui::test]

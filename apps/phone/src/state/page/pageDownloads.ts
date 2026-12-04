@@ -4,7 +4,7 @@ import { pages, type PageEngineEvent } from "../../platform/pages";
 import { loadDownloads, openLibrary, useLibrary } from "../library/store";
 import { settled } from "../pages/store";
 import { noteDownloadEnded, noteDownloadsReported, noteDownloadStarted, useRunningDownloads } from "../downloads/running";
-import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, useDownloadOutcomes } from "../downloads/outcomes";
+import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, onFailuresForgotten, useDownloadOutcomes } from "../downloads/outcomes";
 import { anyPrivate, downloadSlot, slotAnnouncement, type FailedDownload } from "../downloads/runningRules";
 import { currentTabs, useTabs } from "../tabs/store";
 import { findTab } from "../tabs/tabsState";
@@ -38,6 +38,11 @@ const retryKey = (pageId: string, url: string) => `${pageId} ${url}`;
 const quietly = (call: () => Promise<unknown>) => void settled(call, undefined);
 
 const browsingPrivately = () => useTabs.getState().incognito;
+
+onFailuresForgotten((ids) => {
+  for (const id of ids) retries.delete(id);
+  quietly(() => downloads.dismissNotices(ids));
+});
 
 const downloadsShowing = () => {
   const { open, section } = useLibrary.getState();
@@ -93,7 +98,7 @@ export async function retryDownload(id: string): Promise<boolean> {
   const started = await settled(() => pages.download(retry.pageId, retry.url, retry.fileName || null).then(() => true), false);
   if (!started) {
     retrying.delete(key);
-    rememberRetry(id, retry);
+    if (useDownloadOutcomes.getState().failed.some((entry) => entry.id === id)) rememberRetry(id, retry);
     return false;
   }
   forgetFailedDownload(id);
@@ -131,6 +136,7 @@ function rememberRetry(id: string, retry: Retry) {
 
 function recordFailure(entry: Omit<FailedDownload, "seen">) {
   if (entry.retries) rememberRetry(entry.id, { pageId: entry.pageId, url: entry.url, fileName: entry.fileName });
+  else retries.delete(entry.id);
   noteDownloadFailed({ ...entry, seen: downloadsShowing() });
 }
 

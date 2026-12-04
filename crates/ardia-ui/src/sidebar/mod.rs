@@ -751,7 +751,9 @@ fn rows(
     let clearable = sections.unpinned.len();
     let new_tab_shown = new_tab_shown();
     let new_tab_at_top = new_tab_at_top(c);
-    let pinned = live_folders::pinned_list(c, profile, &sections.pinned, list, viewport_hint);
+    let (pinned, pinned_end_inside) =
+        live_folders::pinned_list(c, profile, &sections.pinned, list, viewport_hint)
+            .map_or((None, false), |(list, inside)| (Some(list), inside));
     let pinned_rows = pinned.is_some();
     let show_divider = pinned_rows
         || !sections.pinned.is_empty()
@@ -777,7 +779,7 @@ fn rows(
                     .children(pinned),
             )
         })
-        .child(drag::pinned_tail(c))
+        .when(!pinned_end_inside, |this| this.child(drag::pinned_tail(c)))
         .when(show_divider, |this| {
             let lift = tiles_above == Some(true) && !pinned_rows;
             this.child(

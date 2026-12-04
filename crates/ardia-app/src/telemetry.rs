@@ -206,6 +206,7 @@ pub fn start(data_dir: &Path, scratch: bool, has_saved_session: bool) {
     ardia_telemetry::consent::on_period_change(|| {
         crate::webkit::telemetry::set_allowed(crate::counted::current_period().is_some());
         share_native_consent();
+        ardia_profile::notify_consent_change();
     });
     warm_off_main();
     let mut launch_props = launch_props(recorded_engine_match().as_deref());

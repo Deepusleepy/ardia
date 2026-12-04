@@ -15,6 +15,7 @@ public enum PageMediaDeparture {
     public var frame: Frame
     public var sparesPicked: Bool
     public var sparesFullscreen: Bool
+    public var leftAt: Int = 0
 
     public var argument: Int { (sparesPicked ? 1 : 0) | (sparesFullscreen ? 2 : 0) }
   }

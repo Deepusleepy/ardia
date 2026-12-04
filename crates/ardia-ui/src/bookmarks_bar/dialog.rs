@@ -14,6 +14,7 @@ use crate::pages::bookmarks::{edits, model, resolved_url, tree_row};
 use crate::primitives::controls::{ButtonKind, PushButton};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::window::chrome::Chrome;
+use crate::window::layout::ARC_FIELD_GAP;
 
 pub const EDITOR_WIDTH: f32 = 420.0;
 pub const ADDED_WIDTH: f32 = 320.0;
@@ -38,17 +39,30 @@ pub struct Place {
 impl Place {
     pub fn of(c: &Chrome, bookmarks_bar: f32) -> Place {
         let layout = c.layout;
-        let address_in_sidebar = layout.sidebar_field && layout.sidebar.is_some();
-        let anchor = match (address_in_sidebar, layout.sidebar) {
-            (true, Some(sidebar)) if layout.trailing => Anchor::Right {
-                top: layout.header + BELOW_FIELD,
-                right: (layout.width - (sidebar.x + sidebar.w)) + SIDEBAR_INSET,
-            },
-            (true, Some(sidebar)) => Anchor::Left {
-                top: layout.header + BELOW_FIELD,
-                left: sidebar.x + SIDEBAR_INSET,
-            },
-            _ => Anchor::Right {
+        let field_sidebar = layout
+            .sidebar_field
+            .then(|| {
+                layout
+                    .sidebar
+                    .or_else(|| c.window.kind.shows_sidebar().then(|| layout.resting_peek()))
+            })
+            .flatten();
+        let anchor = match field_sidebar {
+            Some(sidebar) => {
+                let top = sidebar.y + layout.first_row_top - ARC_FIELD_GAP + BELOW_FIELD;
+                if layout.trailing {
+                    Anchor::Right {
+                        top,
+                        right: (layout.width - sidebar.right()) + SIDEBAR_INSET,
+                    }
+                } else {
+                    Anchor::Left {
+                        top,
+                        left: sidebar.x + SIDEBAR_INSET,
+                    }
+                }
+            }
+            None => Anchor::Right {
                 top: layout.card.y + layout.toolbar - bookmarks_bar - BELOW_TOOLBAR,
                 right: (layout.width - (layout.card.x + layout.card.w)) + RIGHT_INSET,
             },
@@ -1009,20 +1023,16 @@ pub fn render(
             }
         });
     let backdrop = if placed {
-        let mut holder = div().size_full().relative();
-        holder = match place.anchor {
-            Anchor::Right { top, right } => holder.child(
-                div()
-                    .absolute()
-                    .top(px(top))
-                    .left(px(place.width - right - width))
-                    .child(panel),
-            ),
-            Anchor::Left { top, left } => {
-                holder.child(div().absolute().top(px(top)).left(px(left)).child(panel))
-            }
+        let (left, top) = match place.anchor {
+            Anchor::Right { top, right } => (place.width - right - width, top),
+            Anchor::Left { top, left } => (left, top),
         };
-        backdrop.child(holder)
+        backdrop.child(
+            anchored()
+                .position(point(px(left), px(top)))
+                .snap_to_window_with_margin(px(SIDEBAR_INSET))
+                .child(panel),
+        )
     } else {
         backdrop.flex().items_center().justify_center().child(panel)
     };

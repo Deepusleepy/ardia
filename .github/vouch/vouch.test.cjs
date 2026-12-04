@@ -686,6 +686,22 @@ test("a fork build that ran, with its route job skipped, is not started again", 
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900, 970]);
 });
 
+test("a build that ran, with a job its own condition skipped, is not started again", async () => {
+  const built = [
+    { name: "gate", conclusion: "success" },
+    { name: "identity", conclusion: "success" },
+    { name: "source", conclusion: "skipped" },
+    { name: "Windows GPUI (x64)", conclusion: "success" },
+  ];
+  const github = fakeGithub({ runs: { s9: [runOf(9, 900)] }, gpuiRuns: { s9: [runOf(9, 990)] }, jobs: { 900: GATE_SKIPPED, 990: built } });
+  await invoke("run", {
+    github,
+    eventName: "pull_request_target",
+    payload: { action: "labeled", label: { name: "run-ci" }, pull_request: pr(9, "stranger", { sha: "s9" }) },
+  });
+  assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900]);
+});
+
 test("the run-ci label re-runs the skipped build of every gated workflow", async () => {
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },

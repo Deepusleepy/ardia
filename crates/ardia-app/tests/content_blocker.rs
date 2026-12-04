@@ -105,6 +105,31 @@ fn allowing_a_site_writes_the_whitelist_and_refreshes_the_state() {
 }
 
 #[test]
+fn the_hidden_blocker_window_still_closes_when_its_idle_timer_cannot_start() {
+    let (engine, app) = harness();
+    app.set_content_blocker_idle(Duration::from_secs(600));
+    app.fail_content_blocker_idle_timers(true);
+    app.refresh_content_blocker();
+    pump_until(&app, |app| app.content_blocker().is_some());
+    let made: Vec<_> = engine
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            MockCall::Window(window, ardia_engine::WindowCommand::SetInternal { on: true }) => {
+                Some(*window)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(made.len(), 1);
+    let window = made[0];
+    pump_until(&app, |app| {
+        app.poll_parked();
+        engine.window_info(window).is_err()
+    });
+}
+
+#[test]
 fn the_hidden_blocker_window_closes_once_its_page_goes_idle() {
     let (engine, app) = harness();
     app.set_content_blocker_idle(Duration::from_millis(20));

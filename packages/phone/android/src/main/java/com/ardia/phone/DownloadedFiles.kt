@@ -82,7 +82,9 @@ internal object DownloadedFiles {
 
     fun delete(context: Context, uri: String): Boolean {
         val (found, _) = file(context, uri) ?: return false
-        return runCatching { context.contentResolver.delete(found, null, null) > 0 }.getOrDefault(false)
+        val deleted = runCatching { context.contentResolver.delete(found, null, null) > 0 }.getOrDefault(false)
+        if (deleted) PhonePages.downloadNotices(context).dismissFile(found)
+        return deleted
     }
 
     fun deleteAll(context: Context): Int = list(context).count { delete(context, it["uri"] as String) }

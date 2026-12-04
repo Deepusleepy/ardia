@@ -50,27 +50,21 @@ pub(crate) fn newest_closed_window_in<'a>(
         .windows
         .iter()
         .rev()
-        .find(|closed| listed(closed.window.profile_id.as_ref()))
+        .find(|closed| listed(closed.window.profile_id.as_ref(), None))
         .map(|closed| &closed.id)
 }
 
 fn closed_profile_filter<'a>(
     state: &'a BrowserState,
     window: Option<&WindowId>,
-) -> impl Fn(Option<&ProfileId>) -> bool + 'a {
+) -> impl Fn(Option<&ProfileId>, Option<&WindowId>) -> bool + 'a {
     let target = window.and_then(|id| state.window(id.as_str()));
     let every_profile =
         target.is_none_or(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito());
-    move |profile| {
+    move |profile, closed_in| {
         !profile.is_some_and(ProfileId::is_incognito)
             && (every_profile
-                || target.is_some_and(|w| {
-                    let owner = profile
-                        .filter(|profile| state.profile(profile.as_str()).is_some())
-                        .map(ProfileId::as_str)
-                        .unwrap_or(&state.settings.default_profile_id);
-                    w.profile_id.as_str() == owner
-                }))
+                || target.is_some_and(|w| state.lists_closed_in(w, profile, closed_in)))
     }
 }
 
@@ -82,7 +76,7 @@ pub fn recently_closed_in(
     let mut entries: Vec<(ardia_state::Millis, EntryId, String)> = Vec::new();
     for closed in state.closed.tabs.iter() {
         let profile = &closed.tab.profile_id;
-        if !listed(Some(profile)) {
+        if !listed(Some(profile), Some(&closed.window_id)) {
             continue;
         }
         let title = if closed.tab.title.is_empty() {
@@ -102,7 +96,7 @@ pub fn recently_closed_in(
     }
     for closed in state.closed.windows.iter() {
         let profile = closed.window.profile_id.as_ref();
-        if !listed(profile) {
+        if !listed(profile, None) {
             continue;
         }
         entries.push((
@@ -140,13 +134,7 @@ pub fn recently_closed_groups_in(
         .groups
         .iter()
         .filter(|closed| {
-            every_profile
-                || target.is_some_and(|w| {
-                    closed
-                        .tabs
-                        .first()
-                        .is_some_and(|tab| tab.profile_id == w.profile_id)
-                })
+            every_profile || target.is_some_and(|w| state.lists_closed_group_in(w, closed))
         })
         .collect();
     groups.sort_by_key(|closed| std::cmp::Reverse(closed.closed_at));
@@ -1717,6 +1705,137 @@ mod tests {
         assert_eq!(profile_neighbor(&state, &first, 1), Some(second.clone()));
         assert_eq!(profile_neighbor(&state, &first, -1), Some(second.clone()));
         assert_eq!(profile_neighbor(&state, &second, 1), Some(first));
+    }
+
+    #[test]
+    fn history_lists_the_tab_whose_close_switched_the_window_to_another_profile() {
+        let mut state = BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            1,
+        );
+        let ids = ardia_state::ids::IdGen::with_launch("menu-switch");
+        let mut now = 1;
+        let mut act = |state: &mut BrowserState, action: Action| {
+            now += 1_000;
+            state.apply(action, now, &ids).expect("the action applies")
+        };
+        let window = act(
+            &mut state,
+            Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            },
+        )
+        .window
+        .expect("a window");
+        let personal = state.windows[&window].profile_id.clone();
+        act(
+            &mut state,
+            Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://personal.example/".into()),
+                    ..ardia_state::NewTab::default()
+                },
+            },
+        );
+        let work = act(
+            &mut state,
+            Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+        )
+        .profile
+        .expect("a profile");
+        act(
+            &mut state,
+            Action::SwitchProfile {
+                window: window.clone(),
+                profile: work,
+            },
+        );
+        act(
+            &mut state,
+            Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://video.example/".into()),
+                    ..ardia_state::NewTab::default()
+                },
+            },
+        );
+        let grouped: Vec<TabId> = ["https://one.example/", "https://two.example/"]
+            .into_iter()
+            .filter_map(|url| {
+                act(
+                    &mut state,
+                    Action::NewTab {
+                        window: window.clone(),
+                        tab: ardia_state::NewTab {
+                            url: Some(url.into()),
+                            ..ardia_state::NewTab::default()
+                        },
+                    },
+                )
+                .tab
+            })
+            .collect();
+        act(
+            &mut state,
+            Action::CreateGroup {
+                tabs: grouped,
+                name: "Trip".into(),
+            },
+        );
+        let group = state
+            .groups
+            .values()
+            .find(|g| g.window_id == window)
+            .map(|g| g.id.clone())
+            .expect("a group");
+        act(&mut state, Action::CloseGroup { group });
+        let work_tabs: Vec<TabId> = state
+            .view_tabs(window.as_str(), None)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        act(
+            &mut state,
+            Action::CloseTabs {
+                tabs: work_tabs,
+                last_closes_window: true,
+            },
+        );
+        assert_eq!(state.windows[&window].profile_id, personal);
+        let video = state
+            .closed
+            .tabs
+            .iter()
+            .find(|c| c.tab.url == "https://video.example/")
+            .map(|c| c.id.clone())
+            .expect("the closed video");
+        assert!(
+            recently_closed_in(&state, Some(&window))
+                .iter()
+                .any(|(id, _)| *id == video)
+        );
+        let trip = state
+            .closed
+            .groups
+            .iter()
+            .find(|g| g.group.name == "Trip")
+            .map(|g| g.id.clone())
+            .expect("the closed group");
+        assert!(
+            recently_closed_groups_in(&state, Some(&window))
+                .iter()
+                .any(|(id, _)| *id == trip),
+            "History's closed groups offer what ⇧⌘T and Clear see"
+        );
     }
 
     fn routed_app() -> std::sync::Arc<crate::AppCoordinator> {

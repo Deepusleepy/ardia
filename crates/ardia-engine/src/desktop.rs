@@ -648,6 +648,7 @@ struct DesktopTab {
     frame: Option<Rect>,
     frame_request: u64,
     pending_frame: Option<Rect>,
+    slot_frame: Option<Rect>,
     opener: Option<EngineTabId>,
     disposition: String,
     host_documents: u64,
@@ -966,6 +967,7 @@ impl DesktopShared {
             "tab" => self.deliver_tab(json),
             "tab.opened" => self.deliver_offer(json),
             "bridge" => self.deliver_bridge(json),
+            "relaunch" => self.deliver_relaunch(json),
             "engine" => {
                 let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
                 let inner = payload
@@ -981,6 +983,17 @@ impl DesktopShared {
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
         }
         self.release_waiting_confirmations();
+    }
+
+    fn deliver_relaunch(&self, json: &str) {
+        let urls = serde_json::from_str::<Value>(json)
+            .ok()
+            .and_then(|payload| payload.get("urls").cloned())
+            .filter(Value::is_array);
+        let Some(urls) = urls else {
+            return self.reject("a relaunch without a list of urls");
+        };
+        self.deliver_bridge(&json!({ "event": "openUrls", "urls": urls }).to_string());
     }
 
     fn deliver_bridge(&self, json: &str) {
@@ -1630,6 +1643,14 @@ fn show_args(key: &str, frame: Option<Rect>) -> Value {
     args
 }
 
+fn slot_args(key: &str, frame: Option<Rect>) -> Value {
+    let mut args = show_args(key, frame);
+    if frame.is_some() {
+        args["unit"] = json!("px");
+    }
+    args
+}
+
 impl<T: DesktopTransport> DesktopEngine<T> {
     pub fn new(transport: T) -> EngineResult<Self> {
         Self::with_bus(transport, EventBus::new())
@@ -2032,15 +2053,20 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let Some(home) = home else {
             return;
         };
-        let frame = {
+        let args = {
             let state = self.shared.state.lock();
             if state.windows.get(&home).map(|window| window.shown) != Some(Some(tab)) {
                 return;
             }
-            state.tabs.get(&tab).and_then(|entry| entry.frame)
+            state.tabs.get(&tab).and_then(|entry| {
+                entry
+                    .slot_frame
+                    .map(|frame| slot_args(key, Some(frame)))
+                    .or_else(|| entry.frame.map(|frame| show_args(key, Some(frame))))
+            })
         };
-        let shown_again = frame.is_some_and(|frame| {
-            self.sync("tab.show", show_args(key, Some(frame)), native)
+        let shown_again = args.is_some_and(|args| {
+            self.sync("tab.show", args, native)
                 .and_then(|reply| acknowledged("tab.show", &reply))
                 .is_ok()
         });
@@ -2433,15 +2459,23 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     if entry.window != Some(window) {
                         return Err(EngineError::UnknownTab(tab));
                     }
-                    let frame = entry.frame.or(content).ok_or_else(|| {
-                        EngineError::bad_argument("show the tab with a frame before activating it")
-                    })?;
+                    let frame = if entry.slot_frame.is_some() {
+                        None
+                    } else {
+                        Some(entry.frame.or(content).ok_or_else(|| {
+                            EngineError::bad_argument(
+                                "show the tab with a frame before activating it",
+                            )
+                        })?)
+                    };
                     let key = entry.key.clone();
                     let request = state.request_visibility(tab, true).expect("checked above");
                     (key, native, frame, request)
                 };
-                let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
-                acknowledged("tab.show", &shown)?;
+                if let Some(frame) = frame {
+                    let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
+                    acknowledged("tab.show", &shown)?;
+                }
                 self.shared.note_shown(tab, request, true);
                 Ok(())
             }
@@ -2600,6 +2634,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             }
             if let Some(entry) = state.tabs.get_mut(&tab) {
                 entry.window = Some(window);
+                entry.slot_frame = None;
             }
             state.request_visibility(tab, false);
             if let Some(entry) = state.windows.get_mut(&window) {
@@ -2929,6 +2964,46 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn app_owns_windows(&self) -> bool {
         self.transport.has_host_calls()
+    }
+
+    fn set_tab_slot(
+        &self,
+        window: EngineWindowId,
+        tab: EngineTabId,
+        frame: Option<Rect>,
+    ) -> EngineResult<()> {
+        self.on_owner()?;
+        if frame.is_some_and(|frame| !frame.is_valid() || frame.width <= 0.0 || frame.height <= 0.0)
+        {
+            return Err(EngineError::bad_argument(
+                "the page slot must be finite and nonempty",
+            ));
+        }
+        let (key, native) = {
+            let state = self.shared.state.lock();
+            let entry = state.live_tab(tab)?;
+            if entry.window != Some(window) {
+                return Err(EngineError::UnknownTab(tab));
+            }
+            (entry.key.clone(), state.window(window)?.native)
+        };
+        let answer = self.sync("tab.show", slot_args(&key, frame), native)?;
+        acknowledged("tab.show", &answer)?;
+        let mut state = self.shared.state.lock();
+        if let Some(entry) = state
+            .tabs
+            .get_mut(&tab)
+            .filter(|entry| entry.window == Some(window))
+        {
+            entry.slot_frame = frame;
+        }
+        if frame.is_none()
+            && let Some(window) = state.windows.get_mut(&window)
+            && window.shown == Some(tab)
+        {
+            window.shown = None;
+        }
+        Ok(())
     }
 
     fn attach_app_window(
@@ -3389,6 +3464,47 @@ mod tests {
     }
 
     #[test]
+    fn desktop_page_slots_send_physical_frames_without_activating_each_pane() {
+        let (engine, host, window, profile) = desktop();
+        let left = open(&engine, window, profile, true);
+        let right = open(&engine, window, profile, false);
+        let frames = [
+            (left, Rect::new(189.0, 62.0, 400.0, 601.0)),
+            (right, Rect::new(597.0, 62.0, 401.0, 601.0)),
+        ];
+        let events = engine.subscribe();
+        for (tab, frame) in frames {
+            engine.set_tab_slot(window, tab, Some(frame)).unwrap();
+        }
+        assert!(
+            !events
+                .drain()
+                .iter()
+                .any(|event| matches!(event, EngineEvent::TabActivated { .. }))
+        );
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "tab.show")
+                .map(|(_, args, _)| args.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shows(),
+            frames.map(|(tab, frame)| slot_args(&key_of(&engine, tab), Some(frame)))
+        );
+        assert_eq!(shows()[0]["unit"], json!("px"));
+        engine.activate_tab(window, right).unwrap();
+        assert_eq!(shows().len(), 2);
+        engine.set_tab_slot(window, left, None).unwrap();
+        assert_eq!(
+            shows().last(),
+            Some(&json!({"key": key_of(&engine, left), "visible": false}))
+        );
+    }
+
+    #[test]
     fn commands_map_onto_host_verbs() {
         let (engine, host, window, profile) = desktop();
         let tab = open(&engine, window, profile, true);
@@ -3760,6 +3876,29 @@ mod tests {
         assert_eq!(
             engine.window_info(window),
             Err(EngineError::UnknownWindow(window))
+        );
+    }
+
+    #[test]
+    fn a_relaunch_with_links_opens_them_like_open_urls() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://ardia.dev/", "file:///C:/Users/a/page.html"] }),
+        );
+        send(&host, "relaunch", json!({ "urls": "https://ardia.dev/" }));
+        send(&host, "relaunch", json!({}));
+        assert_eq!(
+            events.drain(),
+            [EngineEvent::OpenUrls {
+                urls: vec![
+                    "https://ardia.dev/".to_owned(),
+                    "file:///C:/Users/a/page.html".to_owned()
+                ],
+                sender: None,
+            }]
         );
     }
 

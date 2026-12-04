@@ -10,7 +10,7 @@ pub mod pulse;
 pub mod view;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use ardia_state::bookmarks::BookmarkTree;
 use ardia_state::commands::{COMMANDS, Command};
@@ -49,7 +49,54 @@ pub const OPEN_TAB_START_LIMIT: usize = 8;
 pub const ADD_CHIP_OTHER_TABS: usize = 12;
 pub const PROVIDER_MAX_QUERY: usize = 512;
 
-type IndexKey = (Option<usize>, Option<usize>, Option<usize>);
+struct IndexKey {
+    profile: ardia_state::ProfileId,
+    data_store: String,
+    history: Option<Weak<History>>,
+    bookmarks: Option<Weak<BookmarkTree>>,
+    redirects: Option<Weak<TypedRedirects>>,
+}
+
+fn same_weak<T>(seen: &Option<Weak<T>>, current: Option<&Arc<T>>) -> bool {
+    match (seen, current) {
+        (None, None) => true,
+        (Some(seen), Some(current)) => std::ptr::eq(seen.as_ptr(), Arc::as_ptr(current)),
+        _ => false,
+    }
+}
+
+impl IndexKey {
+    fn of(
+        profile: ardia_state::ProfileId,
+        data_store: String,
+        history: Option<&Arc<History>>,
+        bookmarks: Option<&Arc<BookmarkTree>>,
+        redirects: Option<&Arc<TypedRedirects>>,
+    ) -> Self {
+        IndexKey {
+            profile,
+            data_store,
+            history: history.map(Arc::downgrade),
+            bookmarks: bookmarks.map(Arc::downgrade),
+            redirects: redirects.map(Arc::downgrade),
+        }
+    }
+
+    fn matches(
+        &self,
+        profile: &ardia_state::ProfileId,
+        data_store: &str,
+        history: Option<&Arc<History>>,
+        bookmarks: Option<&Arc<BookmarkTree>>,
+        redirects: Option<&Arc<TypedRedirects>>,
+    ) -> bool {
+        self.profile == *profile
+            && self.data_store == data_store
+            && same_weak(&self.history, history)
+            && same_weak(&self.bookmarks, bookmarks)
+            && same_weak(&self.redirects, redirects)
+    }
+}
 
 pub struct PanelRequest<'a> {
     pub text: &'a str,
@@ -156,6 +203,31 @@ pub enum Outcome {
     },
 }
 
+#[derive(Clone)]
+struct IndexedState {
+    index: Arc<SuggestionIndex>,
+    hosts: Arc<[String]>,
+}
+
+struct IndexCache {
+    key: IndexKey,
+    data: IndexedState,
+}
+
+struct HostsCache {
+    index: Weak<SuggestionIndex>,
+    tabs: Weak<ardia_state::state::TabMap>,
+    profile: ardia_state::ProfileId,
+    hosts: Arc<[String]>,
+}
+
+fn sorted_index_hosts(index: &SuggestionIndex) -> Arc<[String]> {
+    let mut refs: Vec<&str> = index.hosts().collect();
+    refs.sort_unstable();
+    refs.dedup();
+    refs.into_iter().map(str::to_owned).collect()
+}
+
 pub struct CommandPanel {
     pub input: Entity<TextInput>,
     pub result: SuggestionResult,
@@ -185,7 +257,8 @@ pub struct CommandPanel {
     initial_text: String,
     split_from: bool,
     hero_saved: HashMap<TabId, String>,
-    index: Option<(IndexKey, Arc<SuggestionIndex>)>,
+    index: Option<IndexCache>,
+    hosts: Option<HostsCache>,
     actions: Arc<Vec<CommandAction>>,
     open: bool,
     shown_rows_key: Option<String>,
@@ -193,18 +266,6 @@ pub struct CommandPanel {
     pointer_over_rows: bool,
     freed_rows_key: Option<String>,
     counted_held_key: Option<String>,
-}
-
-fn index_key(
-    history: Option<&Arc<History>>,
-    bookmarks: Option<&Arc<BookmarkTree>>,
-    redirects: Option<&Arc<TypedRedirects>>,
-) -> IndexKey {
-    (
-        history.map(|h| Arc::as_ptr(h) as usize),
-        bookmarks.map(|b| Arc::as_ptr(b) as usize),
-        redirects.map(|r| Arc::as_ptr(r) as usize),
-    )
 }
 
 fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandAction> {
@@ -411,6 +472,7 @@ impl CommandPanel {
             split_from: false,
             hero_saved: HashMap::new(),
             index: None,
+            hosts: None,
             actions: Arc::new(Vec::new()),
             open: false,
             shown_rows_key: None,
@@ -481,6 +543,7 @@ impl CommandPanel {
         self.remote_for.clear();
         self.shown_rows_key = None;
         self.waiting_rows = None;
+        self.hosts = None;
     }
 
     pub fn prepare(
@@ -631,39 +694,70 @@ impl CommandPanel {
             .unwrap_or_else(|| state.last_active_profile())
     }
 
-    fn index(&mut self, state: &BrowserState, window: &WindowId) -> Arc<SuggestionIndex> {
+    fn index(&mut self, state: &BrowserState, window: &WindowId) -> IndexedState {
         let profile = Self::profile_of(state, window);
-        let key = index_key(
-            state.suggestion_history(&profile),
-            state.suggestion_bookmarks(&profile),
-            (!state.suggestion_redirects(&profile).is_empty()).then_some(&state.typed_redirects),
-        );
-        if let Some((cached, index)) = &self.index
-            && *cached == key
+        let data_store = state.engine_profile(&profile);
+        let history = state.suggestion_history(&profile);
+        let bookmarks = state.suggestion_bookmarks(&profile);
+        let redirects =
+            (!state.suggestion_redirects(&profile).is_empty()).then_some(&state.typed_redirects);
+        if let Some(cached) = &self.index
+            && cached
+                .key
+                .matches(&profile, &data_store, history, bookmarks, redirects)
         {
-            return Arc::clone(index);
+            return cached.data.clone();
         }
         let index = Arc::new(state.suggestion_index(&profile));
-        self.index = Some((key, Arc::clone(&index)));
-        index
+        let hosts = sorted_index_hosts(&index);
+        let data = IndexedState { index, hosts };
+        self.index = Some(IndexCache {
+            key: IndexKey::of(profile, data_store, history, bookmarks, redirects),
+            data: data.clone(),
+        });
+        self.hosts = None;
+        data
     }
 
     fn known_hosts(
+        &mut self,
         state: &BrowserState,
         window: &WindowId,
-        index: &SuggestionIndex,
-    ) -> Vec<String> {
+        indexed: &IndexedState,
+    ) -> Arc<[String]> {
         let profile = Self::profile_of(state, window);
-        let mut hosts: Vec<String> = state
-            .tabs
-            .values()
-            .filter(|t| t.profile_id == profile && !t.url.is_empty())
-            .map(|t| ardia_state::omnibox::url::host_of(&t.url))
-            .chain(index.hosts().map(str::to_owned))
-            .filter(|h| !h.is_empty())
-            .collect();
-        hosts.sort_unstable();
-        hosts.dedup();
+        if let Some(cached) = &self.hosts
+            && cached.profile == profile
+            && std::ptr::eq(cached.index.as_ptr(), Arc::as_ptr(&indexed.index))
+            && std::ptr::eq(cached.tabs.as_ptr(), Arc::as_ptr(&state.tabs))
+        {
+            return Arc::clone(&cached.hosts);
+        }
+        let mut extra: Vec<String> = Vec::new();
+        for tab in state.tabs.values() {
+            if tab.profile_id == profile && !tab.url.is_empty() {
+                let host = ardia_state::omnibox::url::host_of(&tab.url);
+                if !host.is_empty() && indexed.hosts.binary_search(&host).is_err() {
+                    extra.push(host);
+                }
+            }
+        }
+        let hosts: Arc<[String]> = if extra.is_empty() {
+            Arc::clone(&indexed.hosts)
+        } else {
+            let mut merged = Vec::with_capacity(indexed.hosts.len() + extra.len());
+            merged.extend(indexed.hosts.iter().cloned());
+            merged.extend(extra);
+            merged.sort_unstable();
+            merged.dedup();
+            Arc::from(merged)
+        };
+        self.hosts = Some(HostsCache {
+            index: Arc::downgrade(&indexed.index),
+            tabs: Arc::downgrade(&state.tabs),
+            profile,
+            hosts: Arc::clone(&hosts),
+        });
         hosts
     }
 
@@ -678,28 +772,29 @@ impl CommandPanel {
         let _span = ardia_profile::span(ardia_profile::Span::OmniboxQuery);
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
-        let index = self.index(state, window);
-        let engines = state.search_engines();
-        let hosts = Self::known_hosts(state, window, &index);
-        let keywords = keyword_providers(&self.providers);
-        let sources = ScopeSources {
-            engines: &engines,
-            hosts: &hosts,
-            providers: &keywords,
-        };
+        let indexed = self.index(state, window);
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword_by_space(&before, &next)
-            && let Some(scope) = keyword_scope(&by_space.keyword, &sources)
         {
-            self.scope = Some(scope);
-            self.scope_from = by_space.from;
-            self.typed.clear();
-            self.edited = true;
-            self.input
-                .update(cx, |input, cx| input.set_text("", false, cx));
-            self.rebuild(state, window, true, now, &index, cx);
-            return;
+            let engines = state.search_engines();
+            let hosts = self.known_hosts(state, window, &indexed);
+            let keywords = keyword_providers(&self.providers);
+            let sources = ScopeSources {
+                engines: &engines,
+                hosts: &hosts,
+                providers: &keywords,
+            };
+            if let Some(scope) = keyword_scope(&by_space.keyword, &sources) {
+                self.scope = Some(scope);
+                self.scope_from = by_space.from;
+                self.typed.clear();
+                self.edited = true;
+                self.input
+                    .update(cx, |input, cx| input.set_text("", false, cx));
+                self.rebuild(state, window, true, now, &indexed, cx);
+                return;
+            }
         }
         self.typed = next;
         self.edited = true;
@@ -707,7 +802,7 @@ impl CommandPanel {
             .active_tab(window.as_str())
             .is_some_and(|t| !t.url.is_empty());
         let prevent = deleting || inserted_many(&before, &self.typed);
-        self.rebuild(state, window, prevent, now, &index, cx);
+        self.rebuild(state, window, prevent, now, &indexed, cx);
     }
 
     fn rebuild(
@@ -716,21 +811,13 @@ impl CommandPanel {
         window: &WindowId,
         prevent_inline: bool,
         now: i64,
-        index: &Arc<SuggestionIndex>,
+        indexed: &IndexedState,
         cx: &mut gpui::App,
     ) {
         let result = if self.idle() {
             open_tab_start(state, window)
         } else {
-            self.suggest(state, window, prevent_inline, now, index)
-        };
-        let engines = state.search_engines();
-        let hosts = Self::known_hosts(state, window, index);
-        let keywords = keyword_providers(&self.providers);
-        let sources = ScopeSources {
-            engines: &engines,
-            hosts: &hosts,
-            providers: &keywords,
+            self.suggest(state, window, prevent_inline, now, &indexed.index)
         };
         let completion = if prevent_inline || self.scope.is_some() {
             String::new()
@@ -738,6 +825,14 @@ impl CommandPanel {
             result.completion.clone()
         };
         let offered = if self.scope.is_none() && self.edited {
+            let engines = state.search_engines();
+            let hosts = self.known_hosts(state, window, indexed);
+            let keywords = keyword_providers(&self.providers);
+            let sources = ScopeSources {
+                engines: &engines,
+                hosts: &hosts,
+                providers: &keywords,
+            };
             offered_site_search(&self.typed, &completion, &sources)
         } else {
             None
@@ -854,6 +949,9 @@ impl CommandPanel {
         now: i64,
         index: &SuggestionIndex,
     ) -> SuggestionResult {
+        if self.scope.is_none() && self.typed.trim().is_empty() {
+            return SuggestionResult::default();
+        }
         let profile = Self::profile_of(state, window);
         let tabs: Vec<OpenTabRow<'_>> = state
             .tabs
@@ -868,16 +966,11 @@ impl CommandPanel {
             })
             .collect();
         let default_engine = state.default_search_engine();
-        let engines = state.search_engines();
-        let engine = match &self.scope {
-            Some(scope) => scope
-                .engine_id
-                .as_ref()
-                .and_then(|id| engines.iter().find(|e| &e.id == id))
-                .cloned()
-                .unwrap_or_else(|| default_engine.clone()),
-            None => default_engine.clone(),
-        };
+        let scoped_engine = self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.engine_id.as_ref())
+            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id));
         let bangs = Bangs::bundled().with_custom(&state.settings.custom_search_engines);
         let active = state.active_tab(window.as_str());
         let current_tab: Option<&TabId> = active.map(|t| &t.id).filter(|_| self.new_tab.is_none());
@@ -900,11 +993,8 @@ impl CommandPanel {
                 options.remote_sites = &self.remote_sites;
             }
         }
-        if self.scope.is_some() {
-            options.engine = &engine;
-        }
-        if self.scope.is_none() && self.typed.trim().is_empty() {
-            return SuggestionResult::default();
+        if let Some(engine) = &scoped_engine {
+            options.engine = engine;
         }
         build_suggestions(&self.typed, index, &tabs, &options)
     }
@@ -1006,8 +1096,8 @@ impl CommandPanel {
             Some(SiteSearchKey::Accept { text }) => {
                 self.typed = text;
                 self.completion.clear();
-                let index = self.index(state, window);
-                self.rebuild(state, window, true, now, &index, cx);
+                let indexed = self.index(state, window);
+                self.rebuild(state, window, true, now, &indexed, cx);
             }
             Some(SiteSearchKey::Leave { .. }) | None => self.move_by(1, cx),
         }
@@ -1029,8 +1119,8 @@ impl CommandPanel {
         self.edited = true;
         self.input
             .update(cx, |input, cx| input.set_text("", false, cx));
-        let index = self.index(state, window);
-        self.rebuild(state, window, true, now, &index, cx);
+        let indexed = self.index(state, window);
+        self.rebuild(state, window, true, now, &indexed, cx);
     }
 
     pub fn leave_scope(
@@ -1050,8 +1140,8 @@ impl CommandPanel {
         let typed = self.typed.clone();
         self.input
             .update(cx, |input, cx| input.set_text(typed, false, cx));
-        let index = self.index(state, window);
-        self.rebuild(state, window, true, now, &index, cx);
+        let indexed = self.index(state, window);
+        self.rebuild(state, window, true, now, &indexed, cx);
     }
 
     pub fn backspace_out_of_scope(
@@ -1287,8 +1377,8 @@ impl CommandPanel {
         self.release_rows(cx);
         let keep = self.selected;
         self.index = None;
-        let index = self.index(state, window);
-        self.rebuild(state, window, true, now, &index, cx);
+        let indexed = self.index(state, window);
+        self.rebuild(state, window, true, now, &indexed, cx);
         if let Some(at) = keep {
             self.select(at, cx);
         }
@@ -1412,9 +1502,9 @@ impl CommandPanel {
         self.provider_rows
             .insert(id.to_owned(), (query.to_owned(), rows));
         let held = held_key(&self.result.items, self.selected_index(), &self.typed);
-        let index = self.index(state, window);
+        let indexed = self.index(state, window);
         let prevent = self.completion.is_empty();
-        self.rebuild(state, window, prevent, now, &index, cx);
+        self.rebuild(state, window, prevent, now, &indexed, cx);
         self.follow_held(held, cx);
         self.provider_enter_outcome(state, cx)
     }
@@ -1456,29 +1546,31 @@ impl CommandPanel {
     ) -> Option<(ardia_state::ProfileId, String, String)> {
         let query = self.typed.trim();
         let profile = Self::profile_of(state, window);
-        let bangs = Bangs::bundled().with_custom(&state.settings.custom_search_engines);
-        let allowed = state.settings.search_suggestions
-            && !profile.is_incognito()
-            && !query.is_empty()
-            && !self.idle()
-            && bangs.find(query).is_none()
-            && !ardia_state::omnibox::url::has_known_scheme(query)
-            && !matches!(
-                self.scope.as_ref().map(|s| s.kind),
-                Some(
-                    ardia_state::omnibox::site_search::ScopeKind::History
-                        | ardia_state::omnibox::site_search::ScopeKind::Provider
-                )
-            );
-        if !allowed {
+        let blocked_scope = matches!(
+            self.scope.as_ref().map(|s| s.kind),
+            Some(
+                ardia_state::omnibox::site_search::ScopeKind::History
+                    | ardia_state::omnibox::site_search::ScopeKind::Provider
+            )
+        );
+        if !state.settings.search_suggestions
+            || profile.is_incognito()
+            || query.is_empty()
+            || self.idle()
+            || blocked_scope
+            || ardia_state::omnibox::url::has_known_scheme(query)
+        {
             return None;
         }
-        let engines = state.search_engines();
+        let bangs = Bangs::bundled().with_custom(&state.settings.custom_search_engines);
+        if bangs.find(query).is_some() {
+            return None;
+        }
         let engine = self
             .scope
             .as_ref()
             .and_then(|s| s.engine_id.as_ref())
-            .and_then(|id| engines.iter().find(|e| &e.id == id).cloned())
+            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id))
             .unwrap_or_else(|| state.default_search_engine());
         let url = engine.suggest_request(query)?;
         Some((profile, url, self.remote_key()))
@@ -1501,9 +1593,9 @@ impl CommandPanel {
         self.remote_sites = parsed.sites;
         self.remote_for = key.to_owned();
         let held = held_key(&self.result.items, self.selected_index(), &self.typed);
-        let index = self.index(state, window);
+        let indexed = self.index(state, window);
         let prevent = self.completion.is_empty();
-        self.rebuild(state, window, prevent, now, &index, cx);
+        self.rebuild(state, window, prevent, now, &indexed, cx);
         self.follow_held(held, cx);
     }
 
@@ -2089,5 +2181,442 @@ mod tests {
         assert!(inserted_many("", "git"));
         assert!(!inserted_many("gi", "git"));
         assert!(!inserted_many("git", "gi"));
+    }
+
+    #[gpui::test]
+    fn known_hosts_cache_invalidates_while_panel_stays_open(cx: &mut gpui::TestAppContext) {
+        use ardia_state::actions::Action;
+        use ardia_state::omnibox::site_search::ScopeKind;
+        let ids = ardia_state::IdGen::with_launch("hosts-open");
+        let mut s = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1_000);
+        let win = s
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                },
+                2_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let p1 = s.window(win.as_str()).unwrap().profile_id.clone();
+        let tab = s
+            .apply(
+                Action::NewTab {
+                    window: win.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://alpha.example/home".into()),
+                        ..Default::default()
+                    },
+                },
+                3_000,
+                &ids,
+            )
+            .unwrap()
+            .tab
+            .unwrap();
+
+        let mut panel = cx.update(CommandPanel::new);
+        let refresh_text = |panel: &mut CommandPanel,
+                            state: &BrowserState,
+                            text: &str,
+                            cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                panel
+                    .input
+                    .update(cx, |input, cx| input.set_text(text.to_owned(), false, cx));
+                panel.refresh(state, &win, false, 20_000, cx);
+            });
+        };
+
+        refresh_text(&mut panel, &s, "beta.example", cx);
+        assert_eq!(panel.offered, None);
+
+        s.apply(
+            Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::PageUpdate {
+                    url: Some("https://beta.example/docs".into()),
+                    ..Default::default()
+                },
+            },
+            4_000,
+            &ids,
+        )
+        .unwrap();
+        refresh_text(&mut panel, &s, "beta.example ", cx);
+        assert_eq!(
+            panel
+                .scope
+                .as_ref()
+                .filter(|scope| scope.kind == ScopeKind::History)
+                .map(|scope| scope.host.as_str()),
+            Some("beta.example")
+        );
+
+        cx.update(|cx| panel.leave_scope(&s, &win, Some(String::new()), 20_001, cx));
+        refresh_text(&mut panel, &s, "alpha.example", cx);
+        assert_eq!(panel.offered, None);
+        refresh_text(&mut panel, &s, "alpha.example ", cx);
+        assert_eq!(panel.scope, None);
+
+        s.apply(
+            Action::CloseTabs {
+                tabs: vec![tab],
+                last_closes_window: false,
+            },
+            5_000,
+            &ids,
+        )
+        .unwrap();
+        refresh_text(&mut panel, &s, "beta.example", cx);
+        assert_eq!(panel.offered, None);
+        refresh_text(&mut panel, &s, "beta.example ", cx);
+        assert_eq!(panel.scope, None);
+
+        s.apply(
+            Action::RecordVisit {
+                profile: p1.clone(),
+                url: "https://visited.example/page".into(),
+                title: "Visited".into(),
+                favicon: None,
+            },
+            6_000,
+            &ids,
+        )
+        .unwrap();
+        refresh_text(&mut panel, &s, "visited.example", cx);
+        assert_eq!(
+            panel.offered.as_ref().map(|scope| scope.host.as_str()),
+            Some("visited.example")
+        );
+
+        s.apply(
+            Action::RemoveHistory {
+                profile: p1,
+                url: "https://visited.example/page".into(),
+            },
+            7_000,
+            &ids,
+        )
+        .unwrap();
+        refresh_text(&mut panel, &s, "visited.example", cx);
+        assert_eq!(panel.offered, None);
+    }
+
+    #[gpui::test]
+    fn index_cache_isolates_profiles_and_tracks_redirect_updates(cx: &mut gpui::TestAppContext) {
+        use ardia_state::actions::Action;
+        let ids = ardia_state::IdGen::with_launch("hosts-redirects");
+        let mut s = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1_000);
+        let win = s
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                },
+                2_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let p1 = s.window(win.as_str()).unwrap().profile_id.clone();
+        let p2 = s
+            .apply(
+                Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                },
+                3_000,
+                &ids,
+            )
+            .unwrap()
+            .profile
+            .unwrap();
+        s.apply(
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("showBookmarks", false),
+                from_sync: false,
+            },
+            4_000,
+            &ids,
+        )
+        .unwrap();
+        Arc::make_mut(&mut s.history).clear();
+
+        let mut panel = cx.update(CommandPanel::new);
+        let offered_host = |panel: &mut CommandPanel,
+                            state: &BrowserState,
+                            host: &str,
+                            cx: &mut gpui::TestAppContext|
+         -> Option<String> {
+            cx.update(|cx| {
+                panel
+                    .input
+                    .update(cx, |input, cx| input.set_text(host.to_owned(), false, cx));
+                panel.refresh(state, &win, false, 20_000, cx);
+                panel.offered.as_ref().map(|scope| scope.host.clone())
+            })
+        };
+
+        s.apply(
+            Action::RecordTypedRedirect {
+                profile: p1.clone(),
+                url: "https://personal-only.example/".into(),
+                target_url: "https://sso.example/personal".into(),
+                title: "Personal".into(),
+                favicon: None,
+                counts_visit: false,
+            },
+            5_000,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            offered_host(&mut panel, &s, "personal-only.example", cx).as_deref(),
+            Some("personal-only.example")
+        );
+        assert_eq!(
+            offered_host(&mut panel, &s, "personal-second.example", cx),
+            None
+        );
+
+        s.apply(
+            Action::RecordTypedRedirect {
+                profile: p1,
+                url: "https://personal-second.example/".into(),
+                target_url: "https://sso.example/personal-2".into(),
+                title: "Personal Second".into(),
+                favicon: None,
+                counts_visit: false,
+            },
+            6_000,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            offered_host(&mut panel, &s, "personal-second.example", cx).as_deref(),
+            Some("personal-second.example")
+        );
+
+        s.apply(
+            Action::RecordTypedRedirect {
+                profile: p2.clone(),
+                url: "https://work-only.example/".into(),
+                target_url: "https://sso.example/work".into(),
+                title: "Work".into(),
+                favicon: None,
+                counts_visit: false,
+            },
+            7_000,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(offered_host(&mut panel, &s, "work-only.example", cx), None);
+
+        s.apply(
+            Action::SwitchProfile {
+                window: win.clone(),
+                profile: p2,
+            },
+            8_000,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            offered_host(&mut panel, &s, "work-only.example", cx).as_deref(),
+            Some("work-only.example")
+        );
+        assert_eq!(
+            offered_host(&mut panel, &s, "personal-only.example", cx),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn index_cache_follows_a_profile_relinked_to_another_data_store(cx: &mut gpui::TestAppContext) {
+        use ardia_state::actions::Action;
+        let ids = ardia_state::IdGen::with_launch("hosts-relink");
+        let mut s = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1_000);
+        let win = s
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                },
+                2_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let personal = s.window(win.as_str()).unwrap().profile_id.clone();
+        let work = s
+            .apply(
+                Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                },
+                3_000,
+                &ids,
+            )
+            .unwrap()
+            .profile
+            .unwrap();
+        s.apply(
+            Action::SwitchProfile {
+                window: win.clone(),
+                profile: work.clone(),
+            },
+            3_500,
+            &ids,
+        )
+        .unwrap();
+        s.apply(
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("showBookmarks", false),
+                from_sync: false,
+            },
+            4_000,
+            &ids,
+        )
+        .unwrap();
+        Arc::make_mut(&mut s.history).clear();
+        for (profile, url, at) in [
+            (&personal, "https://personal-only.example/", 5_000),
+            (&work, "https://work-only.example/", 6_000),
+        ] {
+            s.apply(
+                Action::RecordTypedRedirect {
+                    profile: profile.clone(),
+                    url: url.into(),
+                    target_url: "https://sso.example/landing".into(),
+                    title: "Redirect".into(),
+                    favicon: None,
+                    counts_visit: false,
+                },
+                at,
+                &ids,
+            )
+            .unwrap();
+        }
+
+        let mut panel = cx.update(CommandPanel::new);
+        let offered_host = |panel: &mut CommandPanel,
+                            state: &BrowserState,
+                            host: &str,
+                            cx: &mut gpui::TestAppContext|
+         -> Option<String> {
+            cx.update(|cx| {
+                panel
+                    .input
+                    .update(cx, |input, cx| input.set_text(host.to_owned(), false, cx));
+                panel.refresh(state, &win, false, 20_000, cx);
+                panel.offered.as_ref().map(|scope| scope.host.clone())
+            })
+        };
+        assert_eq!(
+            offered_host(&mut panel, &s, "work-only.example", cx).as_deref(),
+            Some("work-only.example")
+        );
+
+        s.apply(
+            Action::ShareProfileData {
+                profile: work,
+                with: personal,
+            },
+            7_000,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(offered_host(&mut panel, &s, "work-only.example", cx), None);
+        assert_eq!(
+            offered_host(&mut panel, &s, "personal-only.example", cx).as_deref(),
+            Some("personal-only.example")
+        );
+    }
+
+    #[gpui::test]
+    fn known_hosts_cache_isolates_profiles_with_shared_index_and_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_state::actions::Action;
+        let ids = ardia_state::IdGen::with_launch("hosts-shared");
+        let mut s = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1_000);
+        let win_p1 = s
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: None,
+                    url: Some("https://p1-tab.example/".into()),
+                    frame: None,
+                },
+                2_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let p2 = s
+            .apply(
+                Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                },
+                3_000,
+                &ids,
+            )
+            .unwrap()
+            .profile
+            .unwrap();
+        let win_p2 = s
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile: Some(p2),
+                    url: Some("https://p2-tab.example/".into()),
+                    frame: None,
+                },
+                4_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        s.apply(
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("showBookmarks", false)
+                    .set("commandBarHistory", false),
+                from_sync: false,
+            },
+            5_000,
+            &ids,
+        )
+        .unwrap();
+
+        let mut panel = cx.update(CommandPanel::new);
+        let indexed = panel.index(&s, &win_p1);
+        let h1 = panel.known_hosts(&s, &win_p1, &indexed);
+        let h1_hit = panel.known_hosts(&s, &win_p1, &indexed);
+        assert!(Arc::ptr_eq(&h1, &h1_hit));
+        assert!(h1.iter().any(|h| h == "p1-tab.example"));
+        assert!(!h1.iter().any(|h| h == "p2-tab.example"));
+
+        let h2 = panel.known_hosts(&s, &win_p2, &indexed);
+        assert!(h2.iter().any(|h| h == "p2-tab.example"));
+        assert!(!h2.iter().any(|h| h == "p1-tab.example"));
     }
 }

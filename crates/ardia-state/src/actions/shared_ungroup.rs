@@ -297,7 +297,7 @@ impl Tx<'_> {
         self.keep_same_tab_rows(members);
     }
 
-    fn with_own_keys(&mut self, ids: &[TabId]) {
+    pub(super) fn with_own_keys(&mut self, ids: &[TabId]) {
         for id in ids {
             let Some(t) = self.s.tabs.get(id).cloned() else {
                 continue;

@@ -1184,7 +1184,9 @@ impl AppCoordinator {
 
     async fn follow(self: &Arc<Self>, tab: &TabId, token: &str) {
         loop {
-            let _ = sleep(Duration::from_millis(FOLLOW_MS)).await;
+            if sleep(Duration::from_millis(FOLLOW_MS)).await.is_err() {
+                return;
+            }
             let current = self.translate_state(tab);
             if !matches!(current, TranslateState::Translated { .. })
                 || current.token() != Some(token)
@@ -1344,7 +1346,12 @@ impl AppCoordinator {
                     me.translate_to_idle(&tab);
                     break;
                 }
-                let _ = sleep(Duration::from_millis(DOCUMENT_POLL_MS)).await;
+                if sleep(Duration::from_millis(DOCUMENT_POLL_MS))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
             if current(&me) {
                 me.bridge.lock().translate.watching.remove(&tab);

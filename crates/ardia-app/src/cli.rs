@@ -39,6 +39,7 @@ pub struct LaunchConfig {
     pub program: String,
     pub data_dir: PathBuf,
     pub scratch: bool,
+    pub data_dir_from_env: bool,
     pub engine: EngineChoice,
     pub background: bool,
     pub allow_audio: bool,
@@ -71,6 +72,125 @@ fn looks_like_url(arg: &str) -> bool {
     ["http://", "https://", "file://", "about:", "ardia://"]
         .iter()
         .any(|scheme| lower.starts_with(scheme))
+}
+
+fn percent_encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn windows_drive_file_url(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+    {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_uppercase();
+    let rest = &raw[3..];
+    let trailing = rest.ends_with('\\') || rest.ends_with('/');
+    let mut url = format!("file:///{drive}:");
+    for segment in rest.split(['\\', '/']) {
+        if !segment.is_empty() {
+            url.push('/');
+            url.push_str(&percent_encode_path_segment(segment));
+        }
+    }
+    if trailing || url.ends_with(':') {
+        url.push('/');
+    }
+    url::Url::parse(&url).ok().map(String::from)
+}
+
+fn windows_unc_parts(rest: &str) -> Option<String> {
+    let mut parts = rest.split(['\\', '/']);
+    let host = parts.next()?;
+    if host.is_empty() || host == "." || host == "?" {
+        return None;
+    }
+    let trailing = rest.ends_with('\\') || rest.ends_with('/');
+    let mut url = format!("file://{host}");
+    let mut has_path = false;
+    for segment in parts {
+        if !segment.is_empty() {
+            has_path = true;
+            url.push('/');
+            url.push_str(&percent_encode_path_segment(segment));
+        }
+    }
+    if !has_path {
+        return None;
+    }
+    if trailing {
+        url.push('/');
+    }
+    url::Url::parse(&url).ok().map(String::from)
+}
+
+fn windows_unc_file_url(raw: &str) -> Option<String> {
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return windows_unc_parts(unc);
+    }
+    if let Some(extended) = raw.strip_prefix(r"\\?\") {
+        return windows_drive_file_url(extended);
+    }
+    let rest = raw.strip_prefix(r"\\")?;
+    windows_unc_parts(rest)
+}
+
+fn local_path_to_file_url(raw: &str) -> Option<String> {
+    if let Some(url) = windows_drive_file_url(raw) {
+        return Some(url);
+    }
+    if let Some(url) = windows_unc_file_url(raw) {
+        return Some(url);
+    }
+    if raw.starts_with('/') && !raw.starts_with("//") {
+        return url::Url::from_file_path(Path::new(raw))
+            .ok()
+            .map(String::from);
+    }
+    None
+}
+
+fn open_url_arg(arg: &str) -> Option<String> {
+    if looks_like_url(arg) {
+        return Some(arg.to_owned());
+    }
+    local_path_to_file_url(arg)
 }
 
 fn is_cocoa_default(arg: &str) -> bool {
@@ -151,10 +271,19 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         return first.dev() == second.dev() && first.ino() == second.ino();
     }
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = |path: &Path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if cfg!(target_os = "windows") {
+            let text = path.to_string_lossy();
+            if let Some(stripped) = text.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+        path
+    };
     let trimmed = |path: PathBuf| path.components().collect::<PathBuf>();
     let (first, second) = (trimmed(resolved(a)), trimmed(resolved(b)));
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         first.to_string_lossy().to_lowercase() == second.to_string_lossy().to_lowercase()
     } else {
         first == second
@@ -210,11 +339,11 @@ pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String
         home.join("Library/Application Support")
             .join(mac_data_folder(main_bundle_id().as_deref()))
     } else if cfg!(target_os = "windows") {
-        env("APPDATA")
+        env("LOCALAPPDATA")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Roaming"))
-            .join("Ardia GPUI")
+            .unwrap_or_else(|| home.join("AppData/Local"))
+            .join("Ardia")
     } else {
         env("XDG_DATA_HOME")
             .filter(|dir| !dir.is_empty())
@@ -317,6 +446,22 @@ pub fn parse(
                 Ok(url) => open_urls.push(url),
                 Err(outcome) => return outcome,
             },
+            "--single-argument" => {
+                let mut rest = Vec::new();
+                if let Some(inline) = inline.filter(|v| !v.is_empty()) {
+                    rest.push(inline);
+                }
+                rest.extend(args.by_ref());
+                let target = rest.join(" ");
+                let trimmed = target.trim();
+                if !trimmed.is_empty() {
+                    let Some(url) = open_url_arg(trimmed) else {
+                        return exit(2, format!("ardia doesn't know {target:?}\n\n{USAGE}"));
+                    };
+                    open_urls.push(url);
+                }
+                break;
+            }
             "--framework" => match value("a path") {
                 Ok(path) => framework = Some(PathBuf::from(path)),
                 Err(outcome) => return outcome,
@@ -326,16 +471,25 @@ pub fn parse(
             _ if is_cocoa_default(&arg) => {
                 args.next();
             }
-            _ if looks_like_url(&arg) => open_urls.push(arg),
-            _ => return exit(2, format!("ardia doesn't know {arg:?}\n\n{USAGE}")),
+            _ => match open_url_arg(&arg) {
+                Some(url) => open_urls.push(url),
+                None => return exit(2, format!("ardia doesn't know {arg:?}\n\n{USAGE}")),
+            },
         }
     }
-    let named = data_dir.or_else(|| {
-        env(DATA_DIR_ENV)
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-    });
-    let installed = default_data_dir(env("HOME").map(PathBuf::from).as_deref(), env);
+    let env_data_dir = env(DATA_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let data_dir_from_env = data_dir.is_none() && env_data_dir.is_some();
+    let named = data_dir.or(env_data_dir);
+    let home = env("HOME")
+        .or_else(|| {
+            cfg!(target_os = "windows")
+                .then(|| env("USERPROFILE"))
+                .flatten()
+        })
+        .map(PathBuf::from);
+    let installed = default_data_dir(home.as_deref(), env);
     let scratch = named
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
@@ -350,6 +504,7 @@ pub fn parse(
         program,
         data_dir,
         scratch,
+        data_dir_from_env,
         engine: if mock {
             EngineChoice::Mock
         } else {
@@ -373,8 +528,16 @@ fn is_symlink(path: &Path) -> bool {
 }
 
 impl LaunchConfig {
+    pub(crate) fn chromium_data_dir_for(&self, windows: bool) -> PathBuf {
+        if windows && !self.scratch && !self.data_dir_from_env {
+            self.data_dir.join("User Data")
+        } else {
+            self.data_dir.join("Chromium")
+        }
+    }
+
     pub fn chromium_data_dir(&self) -> PathBuf {
-        self.data_dir.join("Chromium")
+        self.chromium_data_dir_for(cfg!(target_os = "windows"))
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -926,6 +1089,168 @@ mod tests {
             false,
             None,
             Some("0.2.50-nightly.3")
+        ));
+    }
+
+    #[test]
+    fn installed_and_scratch_chromium_dirs_match_the_platform_engine() {
+        let installed = config(&[], &[("HOME", "/Users/x"), ("LOCALAPPDATA", r"C:\Local")]);
+        assert!(!installed.scratch);
+        assert!(!installed.data_dir_from_env);
+        assert_eq!(
+            installed.chromium_data_dir_for(true),
+            installed.data_dir.join("User Data")
+        );
+        assert_eq!(
+            installed.chromium_data_dir_for(false),
+            installed.data_dir.join("Chromium")
+        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(installed.data_dir, PathBuf::from(r"C:\Local").join("Ardia"));
+            assert_eq!(
+                installed.chromium_data_dir(),
+                installed.data_dir.join("User Data")
+            );
+        } else {
+            assert_eq!(
+                installed.chromium_data_dir(),
+                installed.data_dir.join("Chromium")
+            );
+        }
+
+        let explicit_installed_path = installed.data_dir.to_string_lossy().into_owned();
+        let explicit_env = config(
+            &[],
+            &[
+                ("HOME", "/Users/x"),
+                ("LOCALAPPDATA", r"C:\Local"),
+                ("ARDIA_DATA_DIR", explicit_installed_path.as_str()),
+            ],
+        );
+        assert!(!explicit_env.scratch);
+        assert!(explicit_env.data_dir_from_env);
+        assert_eq!(
+            explicit_env.chromium_data_dir_for(true),
+            explicit_env.data_dir.join("Chromium")
+        );
+        assert_eq!(
+            explicit_env.chromium_data_dir(),
+            explicit_env.data_dir.join("Chromium")
+        );
+
+        let explicit_flag = config(
+            &["--data-dir", explicit_installed_path.as_str()],
+            &[("HOME", "/Users/x"), ("LOCALAPPDATA", r"C:\Local")],
+        );
+        assert!(!explicit_flag.scratch);
+        assert!(!explicit_flag.data_dir_from_env);
+        assert_eq!(
+            explicit_flag.chromium_data_dir_for(true),
+            explicit_flag.data_dir.join("User Data")
+        );
+
+        let flag_over_env = config(
+            &["--data-dir", explicit_installed_path.as_str()],
+            &[
+                ("HOME", "/Users/x"),
+                ("LOCALAPPDATA", r"C:\Local"),
+                ("ARDIA_DATA_DIR", "/tmp/elsewhere"),
+            ],
+        );
+        assert!(!flag_over_env.scratch);
+        assert!(!flag_over_env.data_dir_from_env);
+        assert_eq!(
+            flag_over_env.chromium_data_dir_for(true),
+            flag_over_env.data_dir.join("User Data")
+        );
+
+        let scratch = config(&[], &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/s")]);
+        assert!(scratch.scratch);
+        assert!(scratch.data_dir_from_env);
+        assert_eq!(
+            scratch.chromium_data_dir_for(true),
+            scratch.data_dir.join("Chromium")
+        );
+        assert_eq!(
+            scratch.chromium_data_dir(),
+            scratch.data_dir.join("Chromium")
+        );
+    }
+
+    #[test]
+    fn single_argument_and_local_paths_become_file_urls() {
+        let local = config(
+            &["--single-argument", r"C:\Users\alice\page.html"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(local.open_urls, ["file:///C:/Users/alice/page.html"]);
+        assert!(local.switches.is_empty());
+
+        let spaced = config(
+            &[
+                "--background",
+                "--single-argument",
+                r"c:\Users\alice\My",
+                r"Docs\a#b?c%20.html",
+            ],
+            &[("HOME", "/Users/x")],
+        );
+        assert!(spaced.background);
+        assert_eq!(
+            spaced.open_urls,
+            ["file:///C:/Users/alice/My%20Docs/a%23b%3Fc%2520.html"]
+        );
+        assert!(spaced.switches.is_empty());
+
+        let unc = config(
+            &["--single-argument", r"\\fileserver\share\My Page.html"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(unc.open_urls, ["file://fileserver/share/My%20Page.html"]);
+
+        let extended = config(
+            &["--single-argument", r"\\?\C:\Users\alice\index.htm"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(extended.open_urls, ["file:///C:/Users/alice/index.htm"]);
+
+        let extended_unc = config(
+            &["--single-argument", r"\\?\UNC\fileserver\share\index.html"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(
+            extended_unc.open_urls,
+            ["file://fileserver/share/index.html"]
+        );
+
+        let url_arg = config(
+            &["--single-argument", "https://ardia.dev/docs"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(url_arg.open_urls, ["https://ardia.dev/docs"]);
+
+        let inline_url = config(
+            &["--single-argument=https://ardia.dev/inline"],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(inline_url.open_urls, ["https://ardia.dev/inline"]);
+
+        let empty = config(&["--single-argument"], &[("HOME", "/Users/x")]);
+        assert!(empty.open_urls.is_empty());
+        assert!(empty.switches.is_empty());
+
+        let bare_drive = config(&[r"D:/notes/guide.xhtml"], &[("HOME", "/Users/x")]);
+        assert_eq!(bare_drive.open_urls, ["file:///D:/notes/guide.xhtml"]);
+
+        #[cfg(unix)]
+        {
+            let unix_path = config(&["/tmp/a b/c#d.html"], &[("HOME", "/Users/x")]);
+            assert_eq!(unix_path.open_urls, ["file:///tmp/a%20b/c%23d.html"]);
+        }
+
+        assert!(matches!(
+            run(&["--single-argument", "--remote-debugging-port=9222"], &[]),
+            CliOutcome::Exit { code: 2, .. }
         ));
     }
 }

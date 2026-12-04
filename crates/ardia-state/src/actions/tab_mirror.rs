@@ -36,6 +36,10 @@ impl ListMember {
     }
 }
 
+fn owns_native_page(t: &Tab) -> bool {
+    t.page.has_page() || t.page.wake.is_some() || t.live.discarded
+}
+
 fn list_section(s: &BrowserState, w: &BrowserWindow, profile: &ProfileId) -> Section {
     let member = ListMember::of(s);
     list_section_with(s, w, profile, &member)
@@ -386,9 +390,92 @@ impl Tx<'_> {
             }
             let window = holder.window_id.clone();
             self.swap_places(&holder.id, &t.id);
+            if t.live.discarded {
+                let _ = self.edit_tab(&t.id, Topics::TABS, false, |e| {
+                    e.page = TabPage {
+                        wake: e.page.wake.clone(),
+                        ..TabPage::ASLEEP
+                    };
+                });
+                self.with_own_keys(std::slice::from_ref(&t.id));
+                continue;
+            }
             self.keep_shown_profile(&window, std::slice::from_ref(&t.id));
             self.remove_tabs(std::slice::from_ref(&t.id), false);
         }
+        self.settle_pane_copies(prev);
+    }
+
+    fn settle_pane_copies(&mut self, prev: &BrowserState) {
+        let was_paired: HashSet<TabId> = prev.splits.values().flat_map(|v| v.tab_ids()).collect();
+        let panes: Vec<TabId> = self.s.splits.values().flat_map(|v| v.tab_ids()).collect();
+        let paired: HashSet<TabId> = panes.iter().cloned().collect();
+        let pinned = groups::pinned_group_members(&self.s.groups);
+        let mut gone: Vec<TabId> = Vec::new();
+        let mut apart: Vec<TabId> = Vec::new();
+        let mut moving_in: Vec<(TabId, TabId)> = Vec::new();
+        for id in panes.iter().filter(|id| !was_paired.contains(*id)) {
+            let Some(pane) = self.s.tabs.get(id) else {
+                continue;
+            };
+            if pane.pin.is_some()
+                || pinned.contains(&pane.id)
+                || !is_regular(self.s.windows.get(&pane.window_id))
+            {
+                continue;
+            }
+            let mut pane_owns_page = owns_native_page(pane);
+            for t in self.s.tabs.values() {
+                if t.window_id == pane.window_id
+                    || t.profile_id != pane.profile_id
+                    || t.pin_key() != pane.pin_key()
+                    || t.pin.is_some()
+                    || pinned.contains(&t.id)
+                    || paired.contains(&t.id)
+                    || !is_regular(self.s.windows.get(&t.window_id))
+                    || gone.contains(&t.id)
+                    || apart.contains(&t.id)
+                    || moving_in.iter().any(|(copy, _)| *copy == t.id)
+                {
+                    continue;
+                }
+                let shows_pane = t.url == pane.url
+                    && crate::pin_share::holder_of_page(Some(t)).is_none_or(|h| *h == pane.id);
+                if shows_pane && !owns_native_page(t) {
+                    gone.push(t.id.clone());
+                } else if shows_pane && !pane_owns_page && t.live.discarded {
+                    moving_in.push((t.id.clone(), pane.id.clone()));
+                    pane_owns_page = true;
+                } else {
+                    apart.push(t.id.clone());
+                }
+            }
+        }
+        self.with_own_keys(&apart);
+        for (copy, pane) in &moving_in {
+            let Some(window) = self.s.tabs.get(copy).map(|t| t.window_id.clone()) else {
+                continue;
+            };
+            self.swap_places(copy, pane);
+            self.keep_shown_profile(&window, std::slice::from_ref(pane));
+            self.remove_tabs(std::slice::from_ref(pane), false);
+        }
+        if gone.is_empty() {
+            return;
+        }
+        let mut by_window: IndexMap<WindowId, Vec<TabId>> = IndexMap::new();
+        for id in &gone {
+            if let Some(t) = self.s.tabs.get(id) {
+                by_window
+                    .entry(t.window_id.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+        for (window, ids) in &by_window {
+            self.keep_shown_profile(window, ids);
+        }
+        self.remove_tabs(&gone, false);
     }
 
     fn conform_list(

@@ -600,17 +600,23 @@ impl Tx<'_> {
                             .is_some_and(|t| self.s.ignored_on_close(t, keep))
                 })
             {
-                let keeps_beside_top_apps = kept_running
-                    && !view
-                        .iter()
-                        .filter(|t| gone.contains(*t))
-                        .all(|t| self.is_empty_card(t));
+                let closing_blank = view
+                    .iter()
+                    .filter(|t| gone.contains(*t))
+                    .all(|t| self.is_empty_card(t));
+                let keeps_beside_top_apps = kept_running && !closing_blank;
                 let closes = !keeps_beside_top_apps
                     && (last_closes_window || w.kind == WindowKind::LittleArdia);
-                if closes && kept_running {
+                let shows_next = closes
+                    .then(|| {
+                        self.s
+                            .profile_shown_after_closing(w, |t| gone.contains(t), closing_blank)
+                    })
+                    .flatten();
+                if closes && kept_running && shows_next.is_none() {
                     closed_beside_top_apps += 1;
                 }
-                emptied.push((w.id.clone(), closes));
+                emptied.push((w.id.clone(), closes, shows_next));
             }
         }
         if closed_beside_top_apps > 0 {
@@ -619,14 +625,56 @@ impl Tx<'_> {
                 closed_beside_top_apps,
             ));
         }
-        for (window, closes) in emptied {
-            if closes {
-                self.close_window(&window, false);
-            } else {
-                let _ = self.new_tab(&window, NewTab::default());
+        let mut switched = 0;
+        for (window, closes, shows_next) in emptied {
+            match (closes, shows_next) {
+                (true, Some((profile, landing))) => {
+                    if self.show_profile_left_open(&window, &profile, &landing) {
+                        switched += 1;
+                    } else {
+                        self.close_window(&window, false);
+                    }
+                }
+                (true, None) => {
+                    self.close_window(&window, false);
+                }
+                (false, _) => {
+                    let _ = self.new_tab(&window, NewTab::default());
+                }
             }
         }
         self.remove_tabs(&regular, record);
+        if switched > 0 {
+            self.out
+                .counts
+                .push(("last_profile_tab_closes_show_next_profile", switched));
+        }
+    }
+
+    fn show_profile_left_open(
+        &mut self,
+        window: &WindowId,
+        profile: &ProfileId,
+        landing: &TabId,
+    ) -> bool {
+        let Some(emptied) = self.s.windows.get(window).map(|w| w.profile_id.clone()) else {
+            return false;
+        };
+        if let Some(w) = self.window_mut(window) {
+            w.active_tab_ids.insert(profile.clone(), landing.clone());
+        }
+        if self.switch_profile(window, profile).is_err() {
+            return false;
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.emptied_profiles
+                .retain(|e| e.profile_id != emptied && e.profile_id != *profile);
+            w.emptied_profiles.push(crate::windows::EmptiedProfile {
+                profile_id: emptied,
+                window_id: window.clone(),
+            });
+        }
+        true
     }
 
     pub(super) fn clean_up_tabs(&mut self, ids: &[TabId]) {

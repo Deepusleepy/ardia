@@ -529,6 +529,7 @@ fn serve(pipe: Pipe, shared: &PipeServer) {
     };
     if let Err(outcome) = admitted {
         if let Some(outcome) = outcome {
+            log::info!("control: refused pipe connection {connection}: {outcome:?}");
             write_refusal(pipe, crate::control_doorbell::refusal_line(outcome));
         }
         shared.streams.lock().peers.remove(&connection);

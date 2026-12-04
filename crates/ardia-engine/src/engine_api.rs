@@ -38,7 +38,15 @@ pub const ARDIA_APP_LIBRARY_NAME: &str = "ArdiaApp.dll";
 pub const ARDIA_APP_LIBRARY_NAME: &str = "libardia_app.so";
 
 pub const UNSUPPORTED_REPLY: &str = "unsupported";
-pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 2] = ["unknown verb", "unknown method"];
+pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 3] = [
+    "unknown verb",
+    "unknown method",
+    "the ardia command is not on Windows yet",
+];
+
+pub fn is_unsupported_reply(message: &str) -> bool {
+    message == UNSUPPORTED_REPLY || LEGACY_UNSUPPORTED_REPLIES.contains(&message)
+}
 
 pub type HostCallFn = unsafe extern "C" fn(
     verb: *const c_char,
@@ -249,10 +257,7 @@ impl ArdiaEngineApi {
 
 pub fn host_reply_error(error: EngineError) -> EngineError {
     match &error {
-        EngineError::Service { message, .. }
-            if message == UNSUPPORTED_REPLY
-                || LEGACY_UNSUPPORTED_REPLIES.contains(&message.as_str()) =>
-        {
+        EngineError::Service { message, .. } if is_unsupported_reply(message) => {
             EngineError::Unsupported("answer that host call on this engine")
         }
         _ => error,
@@ -887,7 +892,12 @@ mod tests {
 
     #[test]
     fn unsupported_replies_become_unsupported_errors() {
-        for message in ["unsupported", "unknown verb", "unknown method"] {
+        for message in [
+            "unsupported",
+            "unknown verb",
+            "unknown method",
+            "the ardia command is not on Windows yet",
+        ] {
             assert!(matches!(
                 host_reply_error(EngineError::Service {
                     service: "tab.op".into(),

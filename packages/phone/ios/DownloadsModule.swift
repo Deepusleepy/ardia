@@ -42,7 +42,10 @@ enum DownloadedFiles {
 
   static func delete(_ uri: String) -> Bool {
     guard let url = file(uri) else { return false }
-    return (try? FileManager.default.removeItem(at: url)) != nil
+    let id = DownloadNotifications.idOfFile(url)
+    guard (try? FileManager.default.removeItem(at: url)) != nil else { return false }
+    if let id { DownloadNotifications.shared.dismiss([id]) }
+    return true
   }
 
   static func deleteAll() -> Int {
@@ -152,6 +155,10 @@ public final class DownloadsModule: Module {
     AsyncFunction("openNotified") { (id: String) async -> Bool in
       await DownloadNotifications.openNotified(id)
     }
+
+    AsyncFunction("dismissNotices") { (ids: [String]) in
+      MainActor.assumeIsolated { DownloadNotifications.shared.dismiss(ids.compactMap(UUID.init(uuidString:))) }
+    }.runOnQueue(.main)
 
     AsyncFunction("askForDownloadNotifications") { () async -> Bool in
       await DownloadNotifications.askOnce()

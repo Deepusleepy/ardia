@@ -24,18 +24,18 @@ import org.robolectric.annotation.Config
 class DownloadNotificationsTest {
     private val context = RuntimeEnvironment.getApplication()
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val notifications = DownloadNotifications(context)
+    private val notifications = DownloadNotifications(context) { true }
 
     private fun page(name: String, url: String = "https://files.example/$name", isPrivate: Boolean = false, session: String? = null, length: Long = -1) =
         PageDownload(url, name, null, length, null, null, null, isPrivate, session)
 
-    private fun shown(id: Long): Notification? = manager.activeNotifications.firstOrNull { it.tag == DownloadNotices.TAG && it.id == DownloadNotices.noticeId(id) }?.notification
+    private fun shown(id: Long): Notification? = manager.activeNotifications.firstOrNull { it.tag == notifications.downloadTag(id) }?.notification
 
     private fun title(notification: Notification?) = notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
 
     private fun text(notification: Notification?) = notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
-    private fun summary(): Notification? = manager.activeNotifications.firstOrNull { it.tag == DownloadNotices.SUMMARY_TAG }?.notification
+    private fun summary(): Notification? = manager.activeNotifications.firstOrNull { it.tag == DownloadNotifications.SUMMARY_TAG }?.notification
 
     @Test
     fun theDownloadsChannelIsQuietSoNothingRingsOrPeeks() {

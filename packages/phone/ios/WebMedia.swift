@@ -289,9 +289,9 @@ final class WebMedia {
     return accepted
   }
 
-  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0) -> (WKWebView, WKFrameInfo, String)? {
+  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, leftAt: Int = 0) -> (WKWebView, WKFrameInfo, String)? {
     Self.trace("command \(pageID) \(token) \(command.rawValue) \(seconds.map(String.init) ?? "")\(stamp > 0 ? " stamp=\(stamp)" : "")")
-    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds, stamp: stamp) else { return nil }
+    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds, stamp: stamp, leftAt: leftAt) else { return nil }
     return (webView, frame, script)
   }
 
@@ -343,7 +343,7 @@ final class WebMedia {
       },
       depart: { [weak self] order in
         guard let self else { return 0 }
-        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument, stamp: departed))
+        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument, stamp: departed, leftAt: order.leftAt))
         Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
         return paused
       },
@@ -358,8 +358,8 @@ final class WebMedia {
     return reporting + announced
   }
 
-  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0) async -> Any? {
-    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp) else { return nil }
+  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, leftAt: Int = 0) async -> Any? {
+    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp, leftAt: leftAt) else { return nil }
     return try? await webView.evaluateJavaScript(script, in: frame, contentWorld: .page)
   }
 

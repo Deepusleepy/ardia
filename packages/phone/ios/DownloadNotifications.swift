@@ -33,6 +33,7 @@ public final class DownloadNotifications: NSObject {
   }
 
   private var running: [UUID: Running] = [:]
+  private let posting = DownloadNoticePosting()
   private var finishing = 0
   private var starts = 0
   private var background: UIBackgroundTaskIdentifier = .invalid
@@ -135,10 +136,11 @@ public final class DownloadNotifications: NSObject {
     let request = UNNotificationRequest(identifier: Self.identifier(id.uuidString), content: content, trigger: nil)
     let activity = entry.activity
     let startsThen = starts
+    posting.begin(id)
     finishing += 1
     Task {
-      let posted = await Self.post(request)
-      let lingers = !posted && startsThen == starts
+      let posted = await posting.post(id, add: { await Self.post(request) }, remove: Self.remove)
+      let lingers = posted == false && startsThen == starts
       await activity?.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: lingers ? .default : .immediate)
       if lingers, startsThen != starts { await activity?.end(nil, dismissalPolicy: .immediate) }
       finishing -= 1
@@ -149,6 +151,7 @@ public final class DownloadNotifications: NSObject {
   func cancel(_ id: UUID) {
     let tracked = running.removeValue(forKey: id)
     let ending = tracked.map { [$0.activity].compactMap(\.self) } ?? Activity<DownloadActivityAttributes>.activities.filter { $0.attributes.downloadID == id.uuidString }
+    dismiss([id])
     finishing += 1
     PhonePages.shared.engine.downloads.cancel(id)
     finishing -= 1
@@ -172,7 +175,7 @@ public final class DownloadNotifications: NSObject {
   static func openNotified(_ downloadID: String) async -> Bool {
     guard !downloadID.isEmpty else { return false }
     let urls = (try? FileManager.default.contentsOfDirectory(at: DownloadedFiles.directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-    guard let file = urls.first(where: { file in tagOf(file).map { $0 == tagValue(downloadID, inode: inode(file)) } ?? false }) else { return false }
+    guard let file = urls.first(where: { idOfFile($0)?.uuidString == downloadID }) else { return false }
     guard await DownloadedFiles.previewShown(file.absoluteString, within: previewDeadline) else { return false }
     PendingCounts.add(opened)
     return true
@@ -185,7 +188,7 @@ public final class DownloadNotifications: NSObject {
 
   private func respond(action: String, downloadID: String) {
     if action == Self.retryAction {
-      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier(downloadID)])
+      if let id = UUID(uuidString: downloadID) { dismiss([id]) }
       PhonePages.shared.downloadSink?(["name": "downloads.retryRequested", "id": downloadID])
       return
     }
@@ -227,12 +230,29 @@ public final class DownloadNotifications: NSObject {
 
   private static func identifier(_ id: String) -> String { "ardia-download-\(id)" }
 
+  func dismiss(_ ids: [UUID]) {
+    posting.dismiss(ids, remove: Self.remove)
+  }
+
+  private static func remove(_ ids: [UUID]) {
+    let identifiers = ids.map { identifier($0.uuidString) }
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    center.removeDeliveredNotifications(withIdentifiers: identifiers)
+  }
+
   private static func inode(_ url: URL) -> UInt64? {
     (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
   }
 
   private static func tagValue(_ id: String, inode: UInt64?) -> String? {
     inode.map { "\(id):\($0)" }
+  }
+
+  static func idOfFile(_ url: URL) -> UUID? {
+    guard let tag = tagOf(url), let separator = tag.firstIndex(of: ":"),
+          let id = UUID(uuidString: String(tag[..<separator])), tag == tagValue(id.uuidString, inode: inode(url)) else { return nil }
+    return id
   }
 
   @discardableResult

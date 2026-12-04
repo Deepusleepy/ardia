@@ -282,6 +282,34 @@ fn tab_reaches_every_control_in_historys_clear_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_closes_historys_clear_dialog_while_it_has_the_keyboard(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-y");
+    browser.redraw(cx);
+    let window: AnyWindowHandle = browser.handle.into();
+    for tabs in [0, 1] {
+        browser.click(cx, "history-clear-data");
+        assert!(browser.bounds(cx, "clear-data-dialog").is_some());
+        for _ in 0..tabs {
+            browser.keys(cx, "tab");
+        }
+        if tabs > 0 {
+            assert!(ring(cx, window).is_some(), "Tab lands inside the dialog");
+        }
+        browser.keys(cx, "escape");
+        browser.redraw(cx);
+        assert!(
+            browser.bounds(cx, "clear-data-dialog").is_none(),
+            "Escape closes the dialog after {tabs} Tab presses"
+        );
+        assert!(
+            browser.bounds(cx, "history-clear-data").is_some(),
+            "History itself stays open"
+        );
+    }
+}
+
+#[gpui::test]
 fn closing_a_profile_sheet_gives_the_keyboard_back_to_the_window(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser

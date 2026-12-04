@@ -1632,6 +1632,7 @@ mod tests {
             program: "ardia".into(),
             data_dir: data.path().to_path_buf(),
             scratch: true,
+            data_dir_from_env: false,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
             allow_audio: false,

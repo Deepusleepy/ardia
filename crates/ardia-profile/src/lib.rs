@@ -10,7 +10,7 @@ pub mod trace;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -74,6 +74,23 @@ struct Started {
 static STARTED: OnceLock<Started> = OnceLock::new();
 static TELEMETRY: Mutex<Option<(Consent, Sink)>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static REPORT_WAKE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+
+fn report_wake() -> &'static (Mutex<bool>, Condvar) {
+    REPORT_WAKE.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+pub(crate) fn wake_reporter() {
+    let (lock, condvar) = report_wake();
+    if let Ok(mut woken) = lock.lock() {
+        *woken = true;
+        condvar.notify_all();
+    }
+}
+
+pub fn notify_consent_change() {
+    wake_reporter();
+}
 
 pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     if !ENABLED {
@@ -108,6 +125,7 @@ pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
         log::info!(target: "ardia::strict", "strict mode on: main-thread blocking, frames over {} ms and allocation-heavy frames are logged (ARDIA_STRICT=0 silences)", strict::FRAME_LIMIT_US / 1_000);
     }
     let watching = runloop::install();
+    let _ = report_wake();
     let spawned = std::thread::Builder::new()
         .name("ardia-profile".into())
         .spawn(move || report_loop(mode, at));
@@ -149,6 +167,7 @@ pub fn set_telemetry(consent: Consent, sink: Sink) {
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = Some((consent, sink));
     }
+    wake_reporter();
 }
 
 pub fn flush() {
@@ -164,25 +183,72 @@ fn write_trace(write: fn(&Path) -> std::io::Result<usize>) {
 }
 
 pub fn stop() {
-    STOPPING.store(true, Ordering::Relaxed);
+    STOPPING.store(true, Ordering::Release);
+    wake_reporter();
     write_trace(trace::finish);
 }
 
 #[cfg(test)]
 pub(crate) fn reset_telemetry_for_tests() {
-    STOPPING.store(false, Ordering::Relaxed);
+    STOPPING.store(false, Ordering::Release);
+    if let Ok(mut woken) = report_wake().0.lock() {
+        *woken = false;
+    }
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = None;
     }
 }
 
+fn wait_report_wake(timeout: Option<Duration>) -> bool {
+    let (lock, condvar) = report_wake();
+    let Ok(mut woken) = lock.lock() else {
+        if let Some(timeout) = timeout {
+            std::thread::sleep(timeout);
+        }
+        return false;
+    };
+    if *woken || STOPPING.load(Ordering::Acquire) {
+        return std::mem::take(&mut *woken);
+    }
+    match timeout {
+        Some(timeout) if !timeout.is_zero() => {
+            if let Ok((mut guard, _)) = condvar.wait_timeout(woken, timeout) {
+                return std::mem::take(&mut *guard);
+            }
+            false
+        }
+        Some(_) => false,
+        None => {
+            while !*woken && !STOPPING.load(Ordering::Acquire) {
+                match condvar.wait(woken) {
+                    Ok(guard) => woken = guard,
+                    Err(_) => return false,
+                }
+            }
+            std::mem::take(&mut *woken)
+        }
+    }
+}
+
 fn report_loop(mode: Mode, started: Instant) {
+    run_report_loop(mode, started, TELEMETRY_INTERVAL);
+}
+
+fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
     let mut telemetry = report::Telemetry::new(started);
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
     let mut last_telemetry = Instant::now();
-    while !STOPPING.load(Ordering::Relaxed) {
-        std::thread::sleep(mode.tick());
+    send_telemetry(&mut telemetry, Instant::now(), interval);
+    while !STOPPING.load(Ordering::Acquire) {
+        let wait = match mode {
+            Mode::On => telemetry.next_due_in(Instant::now(), interval),
+            Mode::Summary | Mode::Trace => Some(mode.tick()),
+        };
+        let woken = wait_report_wake(wait);
+        if STOPPING.load(Ordering::Acquire) {
+            break;
+        }
         if mode == Mode::Summary {
             let now = report::totals();
             log::info!(target: "ardia::profile", "{}", report::summary_text(last_summary.as_ref(), &now, 10));
@@ -192,9 +258,9 @@ fn report_loop(mode: Mode, started: Instant) {
             written = trace::pushed();
             flush();
         }
-        if last_telemetry.elapsed() >= Duration::from_secs(60) {
+        if mode == Mode::On || woken || last_telemetry.elapsed() >= Duration::from_secs(60) {
             last_telemetry = Instant::now();
-            send_telemetry(&mut telemetry, Instant::now(), TELEMETRY_INTERVAL);
+            send_telemetry(&mut telemetry, Instant::now(), interval);
         }
     }
 }
@@ -1171,6 +1237,93 @@ pub(crate) mod tests {
         let hangs = recent_hangs();
         assert_eq!(hangs.len(), 1);
         assert_eq!(hangs[0].culprit, "omnibox.query");
+    }
+
+    #[test]
+    fn mid_interval_wakeups_do_not_starve_periodic_perf_telemetry() {
+        let _guard = lock();
+        reset_telemetry_for_tests();
+        record::reset_for_tests();
+        let first_perf: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&first_perf);
+        set_telemetry(
+            Arc::new(|| Some("epoch-1".into())),
+            Arc::new(move |name, _, _| {
+                if name == report::PERF_EVENT
+                    && let Ok(mut first) = seen.lock()
+                {
+                    first.get_or_insert_with(Instant::now);
+                }
+            }),
+        );
+        let started = Instant::now();
+        let interval = Duration::from_secs(1);
+        let handle = std::thread::spawn(move || {
+            run_report_loop(Mode::On, started, interval);
+        });
+        std::thread::sleep(Duration::from_millis(800));
+        wake_reporter();
+        let deadline = started + Duration::from_secs(5);
+        while Instant::now() < deadline && first_perf.lock().is_ok_and(|first| first.is_none()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        STOPPING.store(true, Ordering::Release);
+        wake_reporter();
+        handle.join().expect("report loop exits");
+        reset_telemetry_for_tests();
+        let first = first_perf
+            .lock()
+            .ok()
+            .and_then(|first| *first)
+            .expect("a perf summary was sent");
+        assert!(
+            first.saturating_duration_since(started) < Duration::from_millis(1_600),
+            "a wake 0.8 s into a 1 s interval pushed the summary to {:?}; it must stay on the baseline deadline",
+            first.saturating_duration_since(started)
+        );
+    }
+
+    #[test]
+    fn wake_reporter_before_wait_wakes_immediately_and_parks_when_consent_off() {
+        let _guard = lock();
+        reset_telemetry_for_tests();
+        record::reset_for_tests();
+        wake_reporter();
+        let before = Instant::now();
+        assert!(wait_report_wake(Some(Duration::from_secs(5))));
+        assert!(
+            before.elapsed() < Duration::from_secs(1),
+            "pending wake_reporter must return immediately from wait_report_wake"
+        );
+
+        let perf_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&perf_events);
+        let started = Instant::now();
+        let interval = Duration::from_millis(60);
+        let handle = std::thread::spawn(move || {
+            run_report_loop(Mode::On, started, interval);
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        set_telemetry(
+            Arc::new(|| Some("epoch-late".into())),
+            Arc::new(move |name, _, _| {
+                if name == report::PERF_EVENT {
+                    counter.fetch_add(1, Ordering::AcqRel);
+                }
+            }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && perf_events.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        STOPPING.store(true, Ordering::Release);
+        wake_reporter();
+        handle.join().expect("report loop exits");
+        reset_telemetry_for_tests();
+        assert!(
+            perf_events.load(Ordering::Acquire) >= 1,
+            "set_telemetry must wake parked Mode::On loop and start emitting telemetry"
+        );
     }
 }
 

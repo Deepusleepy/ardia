@@ -24,6 +24,7 @@ use super::surface::{PluginSurfaceView, SurfaceSpec, body, surface_entity};
 use super::tokens::{dialog, overlay, side_panel, surface, symbol};
 use crate::host::UiHost;
 use crate::host_data::{HostLink, HostTopics};
+use crate::keybindings::Dismiss;
 use crate::look::Palette;
 use crate::primitives::controls::{EmptyDrag, IconButton, glass_panel};
 use crate::primitives::icons::Icon;
@@ -279,9 +280,12 @@ impl PluginLayer {
             }
         };
         let close_key = close.clone();
+        let close_dismiss = close.clone();
         let close_button = close.clone();
         let content = div()
             .id("plugin-command-keys")
+            .debug_selector(|| "plugin-command-sheet".into())
+            .on_action(move |_: &Dismiss, _, _| close_dismiss())
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();

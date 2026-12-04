@@ -467,6 +467,11 @@ impl Telemetry {
         }
     }
 
+    pub fn next_due_in(&self, now: Instant, interval: Duration) -> Option<Duration> {
+        let (_, since) = self.baseline.as_ref()?;
+        Some(interval.saturating_sub(now.saturating_duration_since(*since)))
+    }
+
     pub fn tick(
         &mut self,
         epoch: Option<&str>,

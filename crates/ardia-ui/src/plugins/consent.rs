@@ -10,6 +10,7 @@ use super::dialog::{dialog_actions, dialog_frame, dialog_title};
 use super::model::{ConsentOwner, ConsentRequest, ConsentVerb, PluginHost};
 use super::surface::body;
 use super::tokens::{dialog, icon_named, symbol};
+use crate::keybindings::Dismiss;
 use crate::look::Palette;
 use crate::primitives::controls::{ButtonKind, PushButton};
 use crate::primitives::icons::icon;
@@ -282,6 +283,7 @@ impl Render for ConsentView {
         let content = div()
             .id("plugin-consent-keys")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &Dismiss, _, cx| view.answer(false, cx)))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 view.key_down(event, cx);
                 cx.stop_propagation();

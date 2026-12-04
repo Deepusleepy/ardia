@@ -457,12 +457,14 @@ pub fn route(payload: &Value) {
     let Some(session) = payload.get("session").and_then(Value::as_i64) else {
         return;
     };
+    let mut ended = false;
     let inspected = with_inspecting(|book| {
         let Some(Watched { events, .. }) = book.get_mut(&session) else {
             return false;
         };
         if payload.get("closed").is_some() {
             book.remove(&session);
+            ended = true;
             return true;
         }
         let lost = payload.get("cut") == Some(&Value::Bool(true))
@@ -486,6 +488,9 @@ pub fn route(payload: &Value) {
         }
         true
     });
+    if ended {
+        super::logpoints::inspection_ended(session);
+    }
     if inspected {
         return;
     }
@@ -612,6 +617,7 @@ pub fn reconcile(c: &AppCoordinator) {
             if session_gone(engine.as_ref(), session, &owner, &profile).await
                 && with_inspecting(|book| book.remove(&session)).is_some()
             {
+                super::logpoints::inspection_ended(session);
                 ardia_telemetry::counts::count("cli_devtools_sessions_reconciled");
             }
         });

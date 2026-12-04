@@ -23,7 +23,7 @@ use crate::content::find_bar::find_bar;
 use crate::content::peek_overlay::peek_overlay;
 use crate::content::split_view::{pane_rects, resized, split_view};
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{SlotCorners, docked_corners, placeholder, web_slot};
+use crate::content::web_slot::{PageSlots, SlotCorners, docked_corners, placeholder, web_slot};
 use crate::host::UiHost;
 use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
@@ -3513,6 +3513,7 @@ impl BrowserWindowView {
         chrome: &Chrome,
         page: Rect,
         natives: &HashMap<TabId, (Option<NativeView>, Option<NativeView>)>,
+        slots: Option<&PageSlots>,
     ) -> AnyElement {
         let Some(active) = chrome.active else {
             return div().into_any_element();
@@ -3583,8 +3584,8 @@ impl BrowserWindowView {
                     .retiring_page(tab.id.clone())
                     .is_some_and(|retiring| retiring.above);
                 return retiring_swap(
-                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners),
-                    web_slot(chrome, tab, Some(old), None, None, corners),
+                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners, slots),
+                    web_slot(chrome, tab, Some(old), None, None, corners, None),
                     above,
                 );
             }
@@ -3593,12 +3594,12 @@ impl BrowserWindowView {
                 .and_then(|(view, _)| view.clone())
             {
                 return crate::window::switch_hold::held_swap(
-                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners),
-                    web_slot(chrome, tab, Some(old), None, None, corners),
+                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners, slots),
+                    web_slot(chrome, tab, Some(old), None, None, corners, None),
                     &tab.id,
                 );
             }
-            web_slot(chrome, tab, page_view, devtools, dt_layout, corners)
+            web_slot(chrome, tab, page_view, devtools, dt_layout, corners, slots)
         };
         if let Some(full) = self.full_screen_page() {
             return div()
@@ -4107,6 +4108,7 @@ impl BrowserWindowView {
         let card = layout.card;
         let page = layout.page();
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
+        let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
             .filter(|_| !page_full)
@@ -4326,7 +4328,7 @@ impl BrowserWindowView {
                 Arc::clone(&self.host),
                 self.window_id.clone(),
                 self.swipe_panes(page),
-                self.page_content(&chrome, page, &natives),
+                self.page_content(&chrome, page, &natives, page_slots.as_ref()),
             ))
             .children(
                 frozen_bridge.map(|picture| {
@@ -4415,6 +4417,16 @@ impl BrowserWindowView {
                 let live = match natives.get(&tab.id).and_then(|(page, _)| page.clone()) {
                     Some(view) => div().size_full().child(view).into_any_element(),
                     None => placeholder(&chrome, tab, peek_corners),
+                };
+                let live = if let Some(slots) = &page_slots {
+                    div()
+                        .size_full()
+                        .relative()
+                        .child(live)
+                        .child(slots.measure(&tab.id))
+                        .into_any_element()
+                } else {
+                    live
                 };
                 let body = match natives
                     .get(&retiring_slot(&tab.id))

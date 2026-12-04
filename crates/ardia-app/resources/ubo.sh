@@ -15,6 +15,7 @@ if ! installed && [ -z "${UBO_LOCKED:-}" ]; then
   UBO_LOCKED=1 exec lockf -k -t 600 "$ubo/.lock" "$0"
 fi
 if ! installed; then
+  mkdir -p "$ubo"
   zip="$ubo/uBlock0_$UBO_VERSION.chromium.zip"
   if [ ! -f "$zip" ]; then
     url="https://github.com/gorhill/uBlock/releases/download/$UBO_VERSION/uBlock0_$UBO_VERSION.chromium.zip"

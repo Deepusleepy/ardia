@@ -34,11 +34,13 @@ public final class PageMediaDepartureRun {
   private let privacy: [String: Bool]
   private let answerLimit: Duration
   private let timer: Timer
+  public let leftAt: Int
   private var countedPages = Set<String>()
   private var latePages = Set<String>()
   public private(set) var unconfirmed = Set<PageMediaDeparture.Frame>()
 
-  public init(privacy: [String: Bool], answerLimit: Duration = PageMediaDepartureRun.answerLimit, timer: @escaping Timer = PageMediaDepartureRun.sleeping, hooks: Hooks) {
+  public init(privacy: [String: Bool], answerLimit: Duration = PageMediaDepartureRun.answerLimit, timer: @escaping Timer = PageMediaDepartureRun.sleeping, leftAt: Int = PageMediaDeparture.clock(), hooks: Hooks) {
+    self.leftAt = leftAt
     self.privacy = privacy
     self.answerLimit = answerLimit
     self.timer = timer
@@ -102,7 +104,9 @@ public final class PageMediaDepartureRun {
   private func submit(_ order: PageMediaDeparture.Order) async -> Answer {
     guard hooks.stillAway(), hooks.knows(order.frame) else { return .unsent }
     unconfirmed.insert(order.frame)
-    let paused = await hooks.depart(order)
+    var stamped = order
+    stamped.leftAt = leftAt
+    let paused = await hooks.depart(stamped)
     if hooks.stillAway() { unconfirmed.remove(order.frame) }
     return .paused(paused)
   }

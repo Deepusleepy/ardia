@@ -157,11 +157,18 @@ impl Inspection {
         inspection_events(self.session).ok_or_else(|| ControlError::new("failed", SESSION_ENDED))
     }
 
+    pub fn session(&self) -> i64 {
+        self.session
+    }
+
     pub fn is_closed(&self) -> bool {
         !super::devtools::inspection_open(self.session)
     }
 
     pub fn close(&self) {
+        if self.is_closed() {
+            return;
+        }
         forget_inspection(self.session);
         for enable in self.enabled.lock().iter().rev() {
             if let Some(disable) = disable_of(enable) {

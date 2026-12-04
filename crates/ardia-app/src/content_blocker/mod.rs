@@ -29,7 +29,7 @@ use scripts::{PickerKeys, PickerOp};
 pub const OP_SECONDS: Duration = Duration::from_secs(20);
 pub const ATTEMPTS: u32 = 40;
 pub const RETRY_AFTER: Duration = Duration::from_millis(250);
-pub const PAGE_IDLE: Duration = Duration::from_secs(30);
+pub const PAGE_IDLE: Duration = Duration::from_secs(10);
 pub const SETTLE_AFTER_LAUNCH: Duration = Duration::from_millis(1500);
 pub const INHERIT_ATTEMPTS: u32 = 6;
 pub const PAGE_LOAD_LIMIT: Duration = Duration::from_secs(10);
@@ -50,7 +50,8 @@ pub struct BlockerBook {
     loaded: HashMap<EngineProfileId, String>,
     pages: HashMap<EngineProfileId, (EngineWindowId, EngineTabId)>,
     locks: HashMap<EngineProfileId, ProfileLock>,
-    uses: HashMap<EngineProfileId, u64>,
+    idle_deadlines: HashMap<EngineProfileId, Instant>,
+    idle_watching: HashSet<EngineProfileId>,
     default_profile: Option<EngineProfileId>,
     default_settled: bool,
     waiting: Vec<EngineProfileId>,
@@ -59,6 +60,7 @@ pub struct BlockerBook {
     picking: HashSet<TabId>,
     keys: Option<Arc<PickerKeys>>,
     fail_next: bool,
+    idle_timer_fails: bool,
     idle_after: Option<Duration>,
     menu_point: Option<menu_pick::MenuPoint>,
 }
@@ -94,7 +96,8 @@ impl BlockerBook {
         self.loaded.remove(&profile);
         self.pages.remove(&profile);
         self.locks.remove(&profile);
-        self.uses.remove(&profile);
+        self.idle_deadlines.remove(&profile);
+        self.idle_watching.remove(&profile);
         self.waiting.retain(|id| *id != profile);
         if self.default_profile == Some(profile) {
             self.default_profile = None;
@@ -118,8 +121,9 @@ pub fn bundled_extension_in(resources: &Path) -> Option<PathBuf> {
 
 pub fn bundled_extension() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let contents = exe.parent()?.parent()?;
-    bundled_extension_in(&contents.join("Resources"))
+    let dir = exe.parent()?;
+    bundled_extension_in(&dir.join("Resources"))
+        .or_else(|| bundled_extension_in(&dir.parent()?.join("Resources")))
 }
 
 pub fn bundled_version(extension: Option<&Path>) -> String {
@@ -398,7 +402,9 @@ async fn page_loaded(
         if started.elapsed() > PAGE_LOAD_LIMIT {
             return Err("the extension page didn't load".into());
         }
-        let _ = delay(Duration::from_millis(50)).await;
+        if delay(Duration::from_millis(50)).await.is_err() {
+            return Err("the extension page's wait timer didn't start".into());
+        }
     }
 }
 
@@ -541,28 +547,95 @@ impl AppCoordinator {
     }
 
     fn close_blocker_page_when_idle(&self, profile: EngineProfileId) {
-        let use_count = {
+        let now = self.clock_now();
+        let (should_spawn, mut wait) = {
             let mut bridge = self.bridge.lock();
-            let uses = bridge.blocker.uses.entry(profile).or_default();
-            *uses += 1;
-            *uses
+            let idle = bridge.blocker.idle_after.unwrap_or(PAGE_IDLE);
+            bridge.blocker.idle_deadlines.insert(profile, now + idle);
+            let should_spawn = bridge.blocker.idle_watching.insert(profile);
+            (should_spawn, idle)
         };
-        let me = self.weak();
-        let idle = self.bridge.lock().blocker.idle_after.unwrap_or(PAGE_IDLE);
+        if !should_spawn {
+            return;
+        }
+        let weak = self.weak();
         self.spawn(async move {
-            let _ = delay(idle).await;
-            let Some(me) = me.upgrade() else {
+            loop {
+                let Some(timer) = weak.upgrade().map(|me| me.blocker_idle_timer(wait)) else {
+                    return;
+                };
+                let timed = timer.await.is_ok();
+                let Some(me) = weak.upgrade() else {
+                    return;
+                };
+                if !timed {
+                    let lock = {
+                        let mut bridge = me.bridge.lock();
+                        bridge.blocker.idle_deadlines.remove(&profile);
+                        bridge.blocker.idle_watching.remove(&profile);
+                        bridge.blocker.lock_for(profile)
+                    };
+                    drop(me);
+                    let _idle = lock.lock().await;
+                    let Some(me) = weak.upgrade() else {
+                        return;
+                    };
+                    let rearmed = me
+                        .bridge
+                        .lock()
+                        .blocker
+                        .idle_deadlines
+                        .contains_key(&profile);
+                    if !rearmed {
+                        me.close_blocker_window(profile);
+                    }
+                    return;
+                }
+                let now = me.clock_now();
+                let next = {
+                    let mut bridge = me.bridge.lock();
+                    let Some(&deadline) = bridge.blocker.idle_deadlines.get(&profile) else {
+                        bridge.blocker.idle_watching.remove(&profile);
+                        return;
+                    };
+                    if deadline > now {
+                        Some(deadline - now)
+                    } else {
+                        bridge.blocker.idle_deadlines.remove(&profile);
+                        bridge.blocker.idle_watching.remove(&profile);
+                        None
+                    }
+                };
+                if let Some(remaining) = next {
+                    wait = remaining;
+                    continue;
+                }
+                me.close_idle_blocker_window(profile);
                 return;
-            };
-            let (unchanged, lock) = {
-                let mut bridge = me.bridge.lock();
-                let unchanged = bridge.blocker.uses.get(&profile).copied() == Some(use_count);
-                (unchanged, bridge.blocker.lock_for(profile))
-            };
-            if unchanged && let Some(_idle) = lock.try_lock() {
-                me.close_blocker_window(profile);
             }
         });
+    }
+
+    fn blocker_idle_timer(&self, wait: Duration) -> futures::channel::oneshot::Receiver<()> {
+        if self.bridge.lock().blocker.idle_timer_fails {
+            return futures::channel::oneshot::channel().1;
+        }
+        delay(wait)
+    }
+
+    fn close_idle_blocker_window(&self, profile: EngineProfileId) {
+        let lock = self.bridge.lock().blocker.lock_for(profile);
+        if let Some(_idle) = lock.try_lock() {
+            let still_due = !self
+                .bridge
+                .lock()
+                .blocker
+                .idle_deadlines
+                .contains_key(&profile);
+            if still_due {
+                self.close_blocker_window(profile);
+            }
+        }
     }
 
     pub(crate) fn blocker_call(
@@ -696,8 +769,9 @@ impl AppCoordinator {
                             && scripts::retriable(&error, on_own_page)
                         {
                             attempts -= 1;
-                            let _ = delay(RETRY_AFTER).await;
-                            continue;
+                            if delay(RETRY_AFTER).await.is_ok() {
+                                continue;
+                            }
                         }
                         break Err(error);
                     }
@@ -1470,6 +1544,10 @@ impl AppCoordinator {
 
     pub fn blocker_fail_next_message(&self) {
         self.bridge.lock().blocker.fail_next = true;
+    }
+
+    pub fn fail_content_blocker_idle_timers(&self, fail: bool) {
+        self.bridge.lock().blocker.idle_timer_fails = fail;
     }
 
     pub fn set_content_blocker_idle(&self, idle: Duration) {

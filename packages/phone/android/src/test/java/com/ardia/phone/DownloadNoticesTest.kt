@@ -98,6 +98,5 @@ class DownloadNoticesTest {
         DownloadFailure.entries.filter { it != DownloadFailure.PrivateSessionEnded }.forEach { assertTrue(it.name, DownloadNotices.FAILURE_WHY.containsKey(it)) }
         assertTrue(DownloadNotices.opensInInstaller("Ardia.APK"))
         assertFalse(DownloadNotices.opensInInstaller("ardia.apk.zip"))
-        assertTrue(DownloadNotices.noticeId(1) != DownloadNotices.SUMMARY_ID)
     }
 }

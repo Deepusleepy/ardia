@@ -243,6 +243,16 @@ fn the_update_button_shares_a_narrow_sidebar_with_downloads(cx: &mut TestAppCont
     let browser = Browser::open(cx);
     browser.host.set_pending_update(ready());
     with_download(&browser, cx);
+    for n in 2..=13 {
+        browser.act(
+            cx,
+            Action::CreateProfile {
+                name: format!("Profile {n}"),
+                color: None,
+                icon: None,
+            },
+        );
+    }
     for address in ADDRESS_BARS {
         for width in [160.0, 190.0, 240.0] {
             settings(
@@ -263,6 +273,17 @@ fn the_update_button_shares_a_narrow_sidebar_with_downloads(cx: &mut TestAppCont
                     && button.origin.x + button.size.width <= sidebar.origin.x + sidebar.size.width,
                 "{label}: {button:?} leaves the sidebar {sidebar:?}"
             );
+            for id in browser.state().profile_order.iter() {
+                let dot = browser
+                    .bounds(cx, Box::leak(format!("profile-dot:{id}").into_boxed_str()))
+                    .expect("every profile shows its dot");
+                assert!(
+                    !overlaps(dot, button)
+                        && dot.origin.x + dot.size.width
+                            <= sidebar.origin.x + sidebar.size.width + px(0.5),
+                    "{label}: the dot {dot:?} runs under {button:?} or out of {sidebar:?}"
+                );
+            }
         }
     }
 }

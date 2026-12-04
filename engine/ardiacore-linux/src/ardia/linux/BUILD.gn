@@ -107,6 +107,7 @@ source_set("page_messages") {
 
 source_set("linux") {
   sources = [
+    "ac_linux_app_call.h",
     "ac_linux_app_core.cc",
     "ac_linux_app_core.h",
     "ac_linux_app_host.cc",

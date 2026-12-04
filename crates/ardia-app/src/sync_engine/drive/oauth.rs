@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{Backoff, Entry, METADATA_LIMIT, Problem, endpoint, http, valid_id};
+use super::{
+    Backoff, Entry, METADATA_LIMIT, Problem, accept_blocking_stream, endpoint, http, valid_id,
+};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const AUTH: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -442,8 +444,8 @@ fn receive(
     use std::io::Write as _;
     let at = Instant::now() + timeout;
     while Instant::now() < at {
-        let mut stream = match listener.accept() {
-            Ok((stream, _)) => stream,
+        let mut stream = match accept_blocking_stream(listener) {
+            Ok(stream) => stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(30));
                 continue;

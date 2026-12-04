@@ -30,7 +30,7 @@ pub struct BangMatch {
     pub url: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Source {
     Slim {
         text: Arc<str>,
@@ -40,7 +40,7 @@ enum Source {
 }
 
 #[derive(Clone, Debug)]
-pub struct BangTable(Source);
+pub struct BangTable(Arc<Source>);
 
 fn valid_template(template: &str) -> bool {
     let lower = template.to_ascii_lowercase();
@@ -107,7 +107,7 @@ impl BangTable {
     pub fn parse(slim: impl Into<Arc<str>>) -> BangTable {
         let text: Arc<str> = slim.into();
         let lines = index_lines(&text);
-        BangTable(Source::Slim { text, lines })
+        BangTable(Arc::new(Source::Slim { text, lines }))
     }
 
     pub fn checked(slim: &str) -> Option<BangTable> {
@@ -161,11 +161,11 @@ impl BangTable {
                     })
             })
             .collect();
-        BangTable(Source::Custom(bangs))
+        BangTable(Arc::new(Source::Custom(bangs)))
     }
 
     pub fn len(&self) -> usize {
-        match &self.0 {
+        match self.0.as_ref() {
             Source::Slim { lines, .. } => lines.len(),
             Source::Custom(bangs) => bangs.len(),
         }
@@ -177,7 +177,7 @@ impl BangTable {
 
     pub fn get(&self, trigger: &str) -> Option<Bang> {
         let key = trigger.to_lowercase();
-        match &self.0 {
+        match self.0.as_ref() {
             Source::Custom(bangs) => bangs.get(&key).cloned(),
             Source::Slim { text, lines } => {
                 let at = *lines.get(key.as_str())? as usize;
@@ -255,7 +255,15 @@ impl Bangs {
     }
 
     pub fn with_custom(&self, engines: &[CustomSearchEngine]) -> Bangs {
-        let mut tables = vec![BangTable::custom(engines)];
+        if engines.is_empty() {
+            return self.clone();
+        }
+        let custom = BangTable::custom(engines);
+        if custom.is_empty() {
+            return self.clone();
+        }
+        let mut tables = Vec::with_capacity(self.0.len() + 1);
+        tables.push(custom);
         tables.extend(self.0.iter().cloned());
         Bangs(tables)
     }
@@ -437,6 +445,42 @@ mod tests {
         let hit = bangs.find("!gh serde json").unwrap();
         assert_eq!(hit.url, "https://docs.rs/releases/search?query=serde+json");
         assert_eq!(hit.bang.home, "https://docs.rs/");
+    }
+
+    #[test]
+    fn with_custom_shares_bundled_tables_and_skips_empty_custom_layer() {
+        let bundled = Bangs::bundled();
+        let shares_bundled = |tables: &[BangTable]| {
+            tables.len() == bundled.0.len()
+                && tables
+                    .iter()
+                    .zip(&bundled.0)
+                    .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
+        };
+
+        let empty = bundled.with_custom(&[]);
+        assert!(shares_bundled(&empty.0));
+
+        let invalid = vec![CustomSearchEngine {
+            id: "bad".into(),
+            name: "Bad".into(),
+            keyword: "bad".into(),
+            url: "javascript:alert(1)".into(),
+        }];
+        let skipped = bundled.with_custom(&invalid);
+        assert!(shares_bundled(&skipped.0));
+
+        let valid = vec![CustomSearchEngine {
+            id: "docs".into(),
+            name: "Docs".into(),
+            keyword: "gh".into(),
+            url: "https://docs.rs/releases/search?query=%s".into(),
+        }];
+        let layered = bundled.with_custom(&valid);
+        assert_eq!(layered.0.len(), bundled.0.len() + 1);
+        assert!(shares_bundled(&layered.0[1..]));
+        assert_eq!(layered.get("gh").unwrap().home, "https://docs.rs/");
+        assert!(layered.get("w").is_some());
     }
 
     #[test]

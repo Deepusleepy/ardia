@@ -21,8 +21,6 @@ enum class NoticeIcon { Downloading, Done, Failed }
 data class NoticeProgress(val max: Int, val current: Int, val indeterminate: Boolean)
 
 data class DownloadNotice(
-    val tag: String,
-    val id: Int,
     val title: String,
     val text: String?,
     val publicTitle: String?,
@@ -40,9 +38,6 @@ data class DownloadNotice(
 object DownloadNotices {
     const val CHANNEL = "ardia-downloads"
     const val CHANNEL_NAME = "Downloads"
-    const val TAG = "ardia-download"
-    const val SUMMARY_TAG = "ardia-download-summary"
-    const val SUMMARY_ID = 1
     const val RUNNING_GROUP = "ardia.downloads.running"
     const val PRIVATE_TITLE = "Incognito download"
     const val COMPLETE_TITLE = "Download complete"
@@ -62,8 +57,6 @@ object DownloadNotices {
     private val RETRYABLE = setOf(DownloadFailure.Network, DownloadFailure.Server, DownloadFailure.Storage)
 
     private val HOST = Regex("^https?://(?:[^@/?#]*@)?(\\[[^\\]]*]|[^:/?#]+)", RegexOption.IGNORE_CASE)
-
-    fun noticeId(downloadId: Long): Int = (downloadId and 0x3fffffffL).toInt() + 2
 
     fun host(url: String): String? {
         val found = HOST.find(url.trim())?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return null
@@ -97,8 +90,6 @@ object DownloadNotices {
         val known = total?.takeIf { it > 0 }
         val progress = if (known == null) NoticeProgress(0, 0, true) else NoticeProgress(PROGRESS_STEPS, ((bytes.coerceIn(0, known) * PROGRESS_STEPS) / known).toInt(), false)
         return DownloadNotice(
-            tag = TAG,
-            id = noticeId(download.id),
             title = nameOf(download),
             text = shownHost(download) ?: DOWNLOADING_TEXT,
             publicTitle = publicTitle(download),
@@ -117,8 +108,6 @@ object DownloadNotices {
         val name = fileName.ifBlank { nameOf(download) }
         val text = listOfNotNull(name, size?.takeIf { it > 0 }?.let(::sizeText)).joinToString(" · ")
         return DownloadNotice(
-            tag = TAG,
-            id = noticeId(download.id),
             title = COMPLETE_TITLE,
             text = text,
             publicTitle = publicTitle(download),
@@ -134,8 +123,6 @@ object DownloadNotices {
     }
 
     fun failed(download: NoticeDownload, fileName: String, failure: DownloadFailure): DownloadNotice = DownloadNotice(
-        tag = TAG,
-        id = noticeId(download.id),
         title = failedTitle(fileName.ifBlank { download.fileName }),
         text = FAILURE_WHY[failure],
         publicTitle = publicTitle(download),
@@ -153,8 +140,6 @@ object DownloadNotices {
         if (running.size < 2) return null
         val anyPrivate = running.any { it.isPrivate }
         return DownloadNotice(
-            tag = SUMMARY_TAG,
-            id = SUMMARY_ID,
             title = "${running.size} downloads",
             text = if (anyPrivate) null else running.joinToString(", ") { nameOf(it) },
             publicTitle = if (anyPrivate) "${running.size} downloads" else null,

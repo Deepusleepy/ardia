@@ -598,6 +598,7 @@ mod platform {
     }
 
     static LAUNCHED_WITH_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
+    static APPLIED_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
 
     pub const ICON_THEME_KEY: &str = "AppleIconAppearanceTheme";
 
@@ -695,15 +696,27 @@ mod platform {
         }
     }
 
+    pub(super) fn should_restore_default_icon(
+        chosen: bool,
+        launched_custom: bool,
+        applied_custom: bool,
+    ) -> bool {
+        chosen || launched_custom || applied_custom
+    }
+
     pub fn apply(id: &str, chosen: bool) {
         if id == "default" {
-            let restored = LAUNCHED_WITH_CUSTOM_ICON
-                .load(Ordering::Relaxed)
-                .then(resource_icon)
-                .flatten();
-            set_app_icon(restored.as_deref());
+            let launched_custom = LAUNCHED_WITH_CUSTOM_ICON.load(Ordering::Relaxed);
+            let applied_custom = APPLIED_CUSTOM_ICON.load(Ordering::Relaxed);
+            if should_restore_default_icon(chosen, launched_custom, applied_custom) {
+                let restored = launched_custom.then(resource_icon).flatten();
+                set_app_icon(restored.as_deref());
+                APPLIED_CUSTOM_ICON.store(false, Ordering::Relaxed);
+            }
         } else {
-            set_app_icon(image_of(id).as_deref());
+            let image = image_of(id);
+            set_app_icon(image.as_deref());
+            APPLIED_CUSTOM_ICON.store(image.is_some(), Ordering::Relaxed);
         }
         if let Some(writer) = writer() {
             writer.sync(id, chosen);
@@ -919,6 +932,15 @@ mod tests {
         let flat_img = preview("default-flat").expect("default-flat preview");
         assert_ne!(default_img.bytes, plum_img.bytes);
         assert_ne!(default_img.bytes, flat_img.bytes);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restyle_reverts_custom_icon_applied_earlier_in_session() {
+        assert!(!platform::should_restore_default_icon(false, false, false));
+        assert!(platform::should_restore_default_icon(true, false, false));
+        assert!(platform::should_restore_default_icon(false, true, false));
+        assert!(platform::should_restore_default_icon(false, false, true));
     }
 
     #[cfg(target_os = "macos")]

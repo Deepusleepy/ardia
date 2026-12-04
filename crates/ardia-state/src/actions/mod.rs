@@ -299,6 +299,37 @@ impl<'a> Tx<'a> {
         }
     }
 
+    fn note_profiles_left(&mut self, prev: &BrowserState) {
+        if Arc::ptr_eq(&self.s.windows, &prev.windows) {
+            return;
+        }
+        let left: Vec<(WindowId, ProfileId, bool)> = self
+            .s
+            .windows
+            .iter()
+            .filter_map(|(id, w)| {
+                let was = prev.windows.get(id)?;
+                (was.profile_id != w.profile_id).then(|| {
+                    (
+                        id.clone(),
+                        was.profile_id.clone(),
+                        !w.emptied_profiles.is_empty()
+                            && w.emptied_profiles == was.emptied_profiles,
+                    )
+                })
+            })
+            .collect();
+        let now = self.now;
+        for (window, profile, stale) in left {
+            if let Some(w) = self.window_mut(&window) {
+                w.profiles_left_at.insert(profile, now);
+                if stale {
+                    w.emptied_profiles.clear();
+                }
+            }
+        }
+    }
+
     fn settle_windows(&mut self) {
         let touched: Vec<WindowId> = self
             .out
@@ -894,6 +925,7 @@ impl BrowserState {
         tx.unshare_tabs(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
+        tx.note_profiles_left(prev);
         let mut out = std::mem::take(&mut tx.out);
         let next = &mut self;
         if crate::auto_clean_up::settle(next, prev, now) {

@@ -97,6 +97,11 @@ class DownloadsModule : Module() {
 
         AsyncFunction("notifyUpdateReady") { fileName: String, title: String, text: String -> AppUpdateHandoff.notifyReady(context, fileName, title, text) }
 
+        AsyncFunction("dismissNotices") { ids: List<String> ->
+            val notices = PhonePages.downloadNotices(context)
+            ids.mapNotNull { it.toLongOrNull() }.forEach(notices::dismiss)
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("askForDownloadNotifications") { DownloadNotifications.askOnce(appContext.currentActivity) }.runOnQueue(Queues.MAIN)
 
         Function("downloadNotificationsShown") { DownloadNotifications.shown(context) }

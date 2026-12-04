@@ -1692,6 +1692,8 @@ impl SharedFolders {
             },
         );
         let saved = self.save();
+        drop(self.plan.lock());
+        self.wake.notify_all();
         self.notify();
         saved
     }
@@ -2003,22 +2005,36 @@ fn run_rounds(me: &Weak<SharedFolders>) {
     loop {
         let Some(folders) = me.upgrade() else { return };
         let (due, check_local, poll) = {
+            let folders_guard = folders.folders.lock();
+            let has_folders = !folders_guard.is_empty();
             let mut plan = folders.plan.lock();
+            drop(folders_guard);
             if plan.stop {
                 return;
             }
+            if !has_folders && plan.due.is_empty() && plan.check_local_at.is_none() {
+                plan.next_poll = None;
+                folders.wake.wait(&mut plan);
+                continue;
+            }
             let now = Instant::now();
-            let next_poll = *plan.next_poll.get_or_insert(now + POLL);
+            let next_poll = has_folders.then(|| *plan.next_poll.get_or_insert(now + POLL));
             let soonest = plan
                 .due
                 .values()
                 .copied()
                 .chain(plan.check_local_at)
-                .chain(std::iter::once(next_poll))
-                .min()
-                .unwrap_or(next_poll);
-            if soonest > now {
-                folders.wake.wait_until(&mut plan, soonest);
+                .chain(next_poll)
+                .min();
+            match soonest {
+                Some(at) if at > now => {
+                    folders.wake.wait_until(&mut plan, at);
+                }
+                None => {
+                    folders.wake.wait(&mut plan);
+                    continue;
+                }
+                Some(_) => {}
             }
             if plan.stop {
                 return;
@@ -2037,7 +2053,7 @@ fn run_rounds(me: &Weak<SharedFolders>) {
             if check {
                 plan.check_local_at = None;
             }
-            let poll = plan.next_poll.is_some_and(|at| at <= now);
+            let poll = has_folders && plan.next_poll.is_some_and(|at| at <= now);
             if poll {
                 plan.next_poll = Some(now + POLL);
             }

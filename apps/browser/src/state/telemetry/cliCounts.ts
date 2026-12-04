@@ -53,6 +53,10 @@ const ENGINE_CLI_TOTALS = {
   cancelled: "cancelled",
   clicksUnverified: "clicks_unverified",
   refused: "refused",
+  probesReused: "probes_reused",
+  probesMissed: "probes_missed",
+  quickRechecks: "quick_rechecks",
+  quickRecheckFallbacks: "quick_recheck_fallbacks",
 } as const;
 type EngineCliTotalKey = keyof typeof ENGINE_CLI_TOTALS;
 type EngineCliField = (typeof ENGINE_CLI_TOTALS)[EngineCliTotalKey];

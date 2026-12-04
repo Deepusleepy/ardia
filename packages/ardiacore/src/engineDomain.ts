@@ -144,7 +144,7 @@ export type CliConsoleDelta = { entries: CliConsoleEntry[]; generation: number; 
 
 export type CliEngineTotals = Record<
   | "sessionsOpened" | "sessionsRefused" | "sessionCommands" | "sessionEvents" | "sessionEventsCut" | "snapshots" | "snapshotsFailed" | "snapshotRefs" | "snapshotsModal" | "occludedRefs"
-  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "cancelled" | "clicksUnverified" | "refused" | "liveSessions",
+  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "cancelled" | "clicksUnverified" | "refused" | "probesReused" | "probesMissed" | "quickRechecks" | "quickRecheckFallbacks" | "liveSessions",
   number
 >;
 

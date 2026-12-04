@@ -34,8 +34,10 @@ export const controlClick = (
   tabId: string,
   at: { owner?: string; ref?: string; x?: number; y?: number; force?: boolean; button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: number },
 ) => call("engine.cliClick", defined({ tabId, ...at }));
-export const controlScreenshot = (tabId: string, shot: { owner?: string; format?: "png" | "jpeg"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number }) =>
-  call("engine.cliScreenshot", defined({ tabId, ...shot }));
+export const controlScreenshot = (
+  tabId: string,
+  shot: { owner?: string; format?: "png" | "jpeg" | "webp"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number; maxEdge?: number; freshFrame?: boolean },
+) => call("engine.cliScreenshot", defined({ tabId, ...shot }));
 export const controlTabDiagnostics = (tabId: string, since: number, clearBefore?: number) => call("tabs.diagnostics", { tabId, since, ...(clearBefore === undefined ? {} : { clearBefore }) });
 export const controlTabInput = (input: TabInputArgs) => call("tabs.input", input);
 export const onControlChanged = (listener: (status: ControlStatus) => void) => on("engine.cliControl", listener);

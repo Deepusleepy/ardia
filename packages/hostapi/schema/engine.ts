@@ -210,7 +210,7 @@ export const engine = defineDomain({
       windows: "absent",
     },
     cliScreenshot: {
-      args: '{ tabId: string; owner?: string; format?: "png" | "jpeg"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number }',
+      args: '{ tabId: string; owner?: string; format?: "png" | "jpeg" | "webp"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number; maxEdge?: number; freshFrame?: boolean }',
       result: "CliScreenshot",
       desktop: "custom",
       mac: "custom",

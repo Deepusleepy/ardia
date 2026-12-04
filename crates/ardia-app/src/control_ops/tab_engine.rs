@@ -238,6 +238,11 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"],
         });
     }
+    if let Some(edge) = params.get("maxEdge").and_then(Value::as_f64) {
+        if edge.is_finite() && edge.fract() == 0.0 {
+            params["maxEdge"] = json!(edge as i64);
+        }
+    }
     forward(
         c,
         connection,
@@ -245,7 +250,14 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         done,
         "tabs.screenshot",
         "ac_cli_screenshot",
-        &["format", "quality", "clip", "scale"],
+        &[
+            "format",
+            "quality",
+            "clip",
+            "scale",
+            "maxEdge",
+            "freshFrame",
+        ],
     );
 }
 
@@ -1032,9 +1044,12 @@ fn screenshot_params() -> Value {
     p.insert("tab".into(), tab_param());
     p.insert(
         "format".into(),
-        json!({ "type": "string", "enum": ["jpeg", "png"], "description": "Image format (default jpeg)" }),
+        json!({ "type": "string", "enum": ["jpeg", "png", "webp"], "description": "Image format (default jpeg)" }),
     );
-    p.insert("quality".into(), int("JPEG quality (default 80)", 1, 100));
+    p.insert(
+        "quality".into(),
+        int("JPEG or WebP quality (default 80)", 1, 100),
+    );
     let mut clip = Map::new();
     clip.insert("x".into(), coord());
     clip.insert("y".into(), coord());
@@ -1050,6 +1065,18 @@ fn screenshot_params() -> Value {
     p.insert(
         "scale".into(),
         json!({ "type": "number", "minimum": 0.1, "maximum": 4, "description": "Scale the image (default 1, the screen's pixels)" }),
+    );
+    p.insert(
+        "maxEdge".into(),
+        int(
+            "Shrink on the GPU so the longest edge is at most this many pixels (64 to 8192)",
+            64,
+            8192,
+        ),
+    );
+    p.insert(
+        "freshFrame".into(),
+        json!({ "type": "boolean", "description": "Ask the page for a fresh compositor frame before copying a visible tab; false reuses the active surface only when a frame has already committed for the current frame tree (default true)" }),
     );
     object(p, &["tab"])
 }
@@ -1204,7 +1231,7 @@ pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "tabs.screenshot",
         mutates: false,
-        description: "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked; the page is asked for a fresh frame first. JPEG (quality 80) unless format is png",
+        description: "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked. By default it asks the page for a fresh frame first; pass freshFrame false to reuse the active surface on a visible tab whose frame tree has already committed, and maxEdge to downscale on the GPU. JPEG (quality 80) unless format is png or webp",
         params: screenshot_params,
         result: "{tab, data, format, width, height, hidden, freshFrame}",
         run: Run::Later(screenshot),

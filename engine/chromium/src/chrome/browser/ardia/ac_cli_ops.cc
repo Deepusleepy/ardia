@@ -76,6 +76,10 @@ base::DictValue EngineCliTotals() {
       .Set("screenshots", Clamped(c.screenshots))
       .Set("screenshotsHidden", Clamped(c.screenshots_hidden))
       .Set("screenshotsFailed", Clamped(c.screenshots_failed))
+      .Set("screenshotsDownscaled", Clamped(c.screenshots_downscaled))
+      .Set("screenshotsInstant", Clamped(c.screenshots_instant))
+      .Set("screenshotsInstantFallbacks",
+           Clamped(c.screenshots_instant_fallbacks))
       .Set("cancelled", Clamped(c.cancelled))
       .Set("clicksUnverified", Clamped(c.clicks_unverified))
       .Set("refused", Clamped(c.refused))

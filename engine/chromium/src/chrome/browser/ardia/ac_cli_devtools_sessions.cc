@@ -228,7 +228,7 @@ class CliSession : public content::WebContentsObserver {
                 std::optional<base::TimeDelta> timeout,
                 Reply out,
                 base::expected<base::DictValue, std::string> shot) {
-    if (!shot.has_value() && shot.error() == kScreenshotTooBig) {
+    if (!shot.has_value() && ScreenshotFailureIsFinal(shot.error())) {
       return out.Error(shot.error());
     }
     if (shot.has_value()) {

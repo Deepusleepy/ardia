@@ -21,6 +21,7 @@ skip chromium-mac-async-root-frame-sink-teardown.patch
 skip chromium-mac-soft-navigation-time-origin.patch
 skip chromium-extension-renderer-relaunch.patch
 skip chromium-page-window-drag-listeners.patch
+skip chromium-widget-presentation-callback.patch
 skip chromium-mac-passkey-configured-cached.patch
 take chromium-browser-tests-without-background-mode-linux-win.patch
 take chromium-linux-action-popup-hook.patch

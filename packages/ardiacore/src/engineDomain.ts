@@ -144,7 +144,7 @@ export type CliConsoleDelta = { entries: CliConsoleEntry[]; generation: number; 
 
 export type CliEngineTotals = Record<
   | "sessionsOpened" | "sessionsRefused" | "sessionCommands" | "sessionEvents" | "sessionEventsCut" | "snapshots" | "snapshotsFailed" | "snapshotRefs" | "snapshotsModal" | "occludedRefs"
-  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "cancelled" | "clicksUnverified" | "refused" | "liveSessions",
+  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "screenshotsDownscaled" | "screenshotsInstant" | "screenshotsInstantFallbacks" | "cancelled" | "clicksUnverified" | "refused" | "liveSessions",
   number
 >;
 
@@ -202,7 +202,7 @@ export type CliHitTest = {
 
 export type CliClick = CliHitTest & { clicked: boolean };
 
-export type CliScreenshot = { data: string; format: "png" | "jpeg"; width: number; height: number; hidden: boolean; freshFrame: boolean };
+export type CliScreenshot = { data: string; format: "png" | "jpeg" | "webp"; width: number; height: number; hidden: boolean; freshFrame: boolean };
 
 export type CliControlStatus = { dragsEnded?: CliDragsEnded; windowlessPages?: CliWindowlessPages; tokenCommands?: CliTokenCommands; pageSignals?: CliPageSignals; consoleRing?: CliConsoleRing; engineCli?: CliEngineTotals } & (
   | { state: "external" }

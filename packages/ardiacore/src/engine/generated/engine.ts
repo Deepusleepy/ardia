@@ -31,7 +31,7 @@ export type EngineCalls = {
   "engine.cliWaitSettled": [{ tabId: string; owner?: string; timeoutMs?: number; quietMs?: number; longRequestMs?: number; maxInflight?: number; idle?: boolean; frame?: boolean }, CliSettle];
   "engine.cliHitTest": [{ tabId: string; owner?: string; ref?: string; x?: number; y?: number }, CliHitTest];
   "engine.cliClick": [{ tabId: string; owner?: string; ref?: string; x?: number; y?: number; force?: boolean; button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: number }, CliClick];
-  "engine.cliScreenshot": [{ tabId: string; owner?: string; format?: "png" | "jpeg"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number }, CliScreenshot];
+  "engine.cliScreenshot": [{ tabId: string; owner?: string; format?: "png" | "jpeg" | "webp"; quality?: number; clip?: { x: number; y: number; width: number; height: number }; scale?: number; maxEdge?: number; freshFrame?: boolean }, CliScreenshot];
   "engine.cliMoveOffscreen": [{ tabId: string }, { ok: boolean; reason?: string }];
   "engine.cliCloseOffscreenTabs": [{}, Done];
 };

@@ -1815,7 +1815,7 @@
     "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_ops_calls.cc#ReadTarget",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_ops.cc#kOpDeadline",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_settle.cc#read_ms",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#ScreenshotOptionsFromArgs",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromArgs",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CancelCliOps",
     "apps/browser/src/state/automation/socketEngineCli.test.mjs#HOSTILE_VALUES",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliTabRefusal",
@@ -1843,9 +1843,9 @@
    "source": "page",
    "guard": "A screenshot is pixels copied from the tab's compositor surface (RenderWidgetHostView::CopyFromSurface) and encoded in the browser process on a worker thread; its size is capped at kMaxSide per side and kMaxPixels in all, the clip must be finite and within the page, and Page.captureScreenshot sent on a session is answered this way only for its own tab when it isn't on screen",
    "checks": [
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#kMaxPixels",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#ClipFrom",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot.cc#ScreenshotOptionsFromCdp"
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#kMaxPixels",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ClipFrom",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromCdp"
    ],
    "detected": false
   },

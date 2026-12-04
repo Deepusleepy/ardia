@@ -1,0 +1,131 @@
+--- a/content/public/browser/render_widget_host.h
++++ b/content/public/browser/render_widget_host.h
+@@ -403,6 +403,10 @@
+   // completion and false otherwise when the widget is destroyed.
+   using VisualStateCallback = base::OnceCallback<void(bool)>;
+   virtual void InsertVisualStateCallback(VisualStateCallback callback) {}
++
++  using PresentationCallback = base::OnceCallback<void(bool)>;
++  virtual void ForceRedrawAndNotifyPresentation(
++      PresentationCallback callback) = 0;
+
+   // Sets the timeout for the hung renderer detection.
+   virtual void SetHungRendererDelay(const base::TimeDelta& delay) = 0;
+--- a/content/browser/renderer_host/render_widget_host_impl.h
++++ b/content/browser/renderer_host/render_widget_host_impl.h
+@@ -350,6 +350,8 @@
+       const gfx::Point& point,
+       const ui::mojom::MenuSourceType source_type) override;
+   void InsertVisualStateCallback(VisualStateCallback callback) override;
++  void ForceRedrawAndNotifyPresentation(
++      PresentationCallback callback) override;
+   void SetHungRendererDelay(const base::TimeDelta& delay) override;
+   void SetReadyForInputCallbackForTesting(base::OnceClosure callback);
+
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -4620,6 +4620,16 @@
+   CHECK(blink_widget_);
+
+   blink_widget_->ForceRedraw(base::DoNothing());
++}
++
++void RenderWidgetHostImpl::ForceRedrawAndNotifyPresentation(
++    PresentationCallback callback) {
++  if (!blink_widget_) {
++    std::move(callback).Run(false);
++    return;
++  }
++  blink_widget_->ForceRedrawAndReportPresentation(
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), false));
+ }
+
+ void RenderWidgetHostImpl::SetIsDiscarding(bool is_discarding) {
+--- a/third_party/blink/public/mojom/widget/platform_widget.mojom
++++ b/third_party/blink/public/mojom/widget/platform_widget.mojom
+@@ -103,6 +103,8 @@
+   // surface etc.).
+   ForceRedraw() => ();
+
++  ForceRedrawAndReportPresentation() => (bool presented);
++
+   // Update the visual properties of the widget.
+   UpdateVisualProperties(VisualProperties visual_properties);
+
+--- a/third_party/blink/renderer/platform/widget/widget_base.h
++++ b/third_party/blink/renderer/platform/widget/widget_base.h
+@@ -162,6 +162,9 @@
+
+   // mojom::blink::Widget overrides:
+   void ForceRedraw(mojom::blink::Widget::ForceRedrawCallback callback) override;
++  void ForceRedrawAndReportPresentation(
++      mojom::blink::Widget::ForceRedrawAndReportPresentationCallback callback)
++      override;
+   void UpdateVisualProperties(
+       const VisualProperties& visual_properties) override;
+   void UpdateScreenRects(const gfx::Rect& widget_screen_rect,
+--- a/third_party/blink/renderer/platform/widget/widget_base.cc
++++ b/third_party/blink/renderer/platform/widget/widget_base.cc
+@@ -96,6 +96,12 @@
+   std::move(callback).Run();
+ }
+
++void ReportForcedRedrawPresentation(
++    mojom::blink::Widget::ForceRedrawAndReportPresentationCallback callback,
++    const gfx::PresentationFeedback& feedback) {
++  std::move(callback).Run(!feedback.failed());
++}
++
+ bool ShouldUpdateCompositorMemoryPolicyOnScreenChange(
+     const display::ScreenInfo& previous,
+     const display::ScreenInfo& current) {
+@@ -471,6 +477,15 @@
+   client_->ScheduleAnimationForWebTests();
+ }
+
++void WidgetBase::ForceRedrawAndReportPresentation(
++    mojom::blink::Widget::ForceRedrawAndReportPresentationCallback callback) {
++  TRACE_EVENT0("renderer", "WidgetBase::ForceRedrawAndReportPresentation");
++  LayerTreeHost()->RequestPresentationTimeForNextFrame(
++      base::BindOnce(&ReportForcedRedrawPresentation, std::move(callback)));
++  LayerTreeHost()->SetNeedsCommitWithForcedRedraw();
++  client_->ScheduleAnimationForWebTests();
++}
++
+ void WidgetBase::GetWidgetInputHandler(
+     mojo::PendingReceiver<mojom::blink::WidgetInputHandler> request,
+     mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host,
+--- a/content/test/mock_widget.h
++++ b/content/test/mock_widget.h
+@@ -58,6 +58,8 @@
+
+   // blink::mojom::Widget overrides.
+   void ForceRedraw(ForceRedrawCallback callback) override;
++  void ForceRedrawAndReportPresentation(
++      ForceRedrawAndReportPresentationCallback callback) override;
+   void UpdateVisualProperties(
+       const blink::VisualProperties& visual_properties) override;
+
+@@ -82,6 +84,8 @@
+   std::vector<std::pair<gfx::Rect, gfx::Rect>> screen_rects_;
+   std::vector<UpdateScreenRectsCallback> screen_rects_callbacks_;
+   std::vector<ForceRedrawCallback> force_redraw_callbacks_;
++  std::vector<ForceRedrawAndReportPresentationCallback>
++      force_redraw_presentation_callbacks_;
+   mojo::Receiver<blink::mojom::RenderInputRouterClient> input_receiver_{this};
+   mojo::Remote<blink::mojom::WidgetInputHandlerHost> input_handler_host_;
+   mojo::AssociatedReceiver<blink::mojom::Widget> blink_widget_{this};
+--- a/content/test/mock_widget.cc
++++ b/content/test/mock_widget.cc
+@@ -54,6 +54,11 @@
+   force_redraw_callbacks_.push_back(std::move(callback));
+ }
+
++void MockWidget::ForceRedrawAndReportPresentation(
++    ForceRedrawAndReportPresentationCallback callback) {
++  force_redraw_presentation_callbacks_.push_back(std::move(callback));
++}
++
+ void MockWidget::SetTouchActionFromMain(cc::TouchAction touch_action) {
+   input_handler_host_->SetTouchActionFromMain(touch_action);
+ }

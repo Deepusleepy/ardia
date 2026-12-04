@@ -159,10 +159,12 @@ async function screenshot(params: Record<string, unknown>, call: SocketCall) {
   const shot = await engine(
     controlScreenshot(tab, {
       owner: ownerOf(call.connection),
-      format: params.format as "png" | "jpeg" | undefined,
+      format: params.format as "png" | "jpeg" | "webp" | undefined,
       quality: params.quality as number | undefined,
       clip: clip ? { x: clip.x, y: clip.y, width: clip.width, height: clip.height } : undefined,
       scale: params.scale as number | undefined,
+      maxEdge: params.maxEdge as number | undefined,
+      freshFrame: params.freshFrame as boolean | undefined,
     }),
     call,
   );
@@ -294,14 +296,16 @@ const TAB_ENGINE_METHODS: MethodSpec[] = [
     name: "tabs.screenshot",
     mutates: false,
     description:
-      "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked; the page is asked for a fresh frame first. JPEG (quality 80) unless format is png",
+      "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked. By default it asks the page for a fresh frame first; pass freshFrame false to reuse the active surface on a visible tab whose frame tree has already committed, and maxEdge to downscale on the GPU. JPEG (quality 80) unless format is png or webp",
     params: obj(
       {
         tab: TAB,
-        format: oneOf(["jpeg", "png"], "Image format (default jpeg)"),
-        quality: int("JPEG quality (default 80)", 1, 100),
+        format: oneOf(["jpeg", "png", "webp"], "Image format (default jpeg)"),
+        quality: int("JPEG or WebP quality (default 80)", 1, 100),
         clip: obj({ x: COORD, y: COORD, width: { type: "number", minimum: 1, maximum: 100000 }, height: { type: "number", minimum: 1, maximum: 100000 } }, ["x", "y", "width", "height"]),
         scale: { type: "number", minimum: 0.1, maximum: 4, description: "Scale the image (default 1, the screen's pixels)" },
+        maxEdge: int("Shrink on the GPU so the longest edge is at most this many pixels (64 to 8192)", 64, 8192),
+        freshFrame: bool("Ask the page for a fresh compositor frame before copying a visible tab; false reuses the active surface only when a frame has already committed for the current frame tree (default true)"),
       },
       ["tab"],
     ),

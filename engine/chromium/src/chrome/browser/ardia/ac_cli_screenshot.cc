@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -12,11 +14,13 @@
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_screenshot_frames.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -29,6 +33,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/codec/webp_codec.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size_conversions.h"
 
@@ -37,9 +42,45 @@ namespace {
 
 constexpr base::TimeDelta kFrameWait = base::Milliseconds(1500);
 constexpr base::TimeDelta kCopyDeadline = base::Seconds(4);
-constexpr int kMaxSide = 8192;
-constexpr int64_t kMaxPixels = 40'000'000;
-constexpr size_t kMaxCliEncodedBytes = 960 * 1024;
+constexpr base::TimeDelta kQueueDeadline = base::Seconds(10);
+constexpr size_t kMaxActiveScreenshots = 4;
+constexpr size_t kMaxQueuedScreenshots = 16;
+
+class ScreenshotJob;
+
+size_t& ActiveScreenshots() {
+  static size_t active = 0;
+  return active;
+}
+
+std::deque<base::WeakPtr<ScreenshotJob>>& QueuedScreenshots() {
+  static base::NoDestructor<std::deque<base::WeakPtr<ScreenshotJob>>> queue;
+  return *queue;
+}
+
+void PumpScreenshotQueue();
+
+void ReleaseActiveScreenshotSlot() {
+  if (ActiveScreenshots() > 0) {
+    --ActiveScreenshots();
+  }
+  PumpScreenshotQueue();
+}
+
+class ScreenshotSlot {
+ public:
+  explicit ScreenshotSlot(scoped_refptr<base::SequencedTaskRunner> runner)
+      : runner_(std::move(runner)) {
+    ++ActiveScreenshots();
+  }
+
+  ~ScreenshotSlot() {
+    runner_->PostTask(FROM_HERE, base::BindOnce(&ReleaseActiveScreenshotSlot));
+  }
+
+ private:
+  scoped_refptr<base::SequencedTaskRunner> runner_;
+};
 
 const char* CopyErrorName(content::CopyFromSurfaceError error) {
   switch (error) {
@@ -60,13 +101,44 @@ const char* CopyErrorName(content::CopyFromSurfaceError error) {
   return "unknown";
 }
 
-base::expected<std::string, std::string> Encode(SkBitmap bitmap,
-                                                bool png,
-                                                int quality,
-                                                size_t max_encoded) {
-  std::optional<std::vector<uint8_t>> bytes =
-      png ? gfx::PNGCodec::FastEncodeBGRASkBitmap(bitmap, true)
-          : gfx::JPEGCodec::Encode(bitmap, quality);
+const char* FormatName(ScreenshotFormat format) {
+  switch (format) {
+    case ScreenshotFormat::kPng:
+      return "png";
+    case ScreenshotFormat::kJpeg:
+      return "jpeg";
+    case ScreenshotFormat::kWebp:
+      return "webp";
+  }
+  return "jpeg";
+}
+
+base::expected<std::string, std::string> Encode(
+    [[maybe_unused]] std::shared_ptr<ScreenshotSlot> slot,
+    SkBitmap bitmap,
+    ScreenshotFormat format,
+    int quality,
+    size_t max_encoded) {
+  std::optional<std::vector<uint8_t>> bytes;
+  switch (format) {
+    case ScreenshotFormat::kPng:
+      bytes = gfx::PNGCodec::FastEncodeBGRASkBitmap(bitmap, true);
+      break;
+    case ScreenshotFormat::kJpeg:
+      bytes = gfx::JPEGCodec::Encode(bitmap, quality);
+      break;
+    case ScreenshotFormat::kWebp: {
+      const int method = quality >= 100 ? 0 : 2;
+      bytes = gfx::WebpCodec::Encode(bitmap, quality, method);
+      if (bytes && (bytes->size() + 2) / 3 * 4 > max_encoded && quality < 100) {
+        if (auto smaller = gfx::WebpCodec::Encode(bitmap, quality, 3);
+            smaller && smaller->size() < bytes->size()) {
+          bytes = std::move(smaller);
+        }
+      }
+      break;
+    }
+  }
   if (!bytes) {
     return base::unexpected("the screenshot couldn't be encoded");
   }
@@ -74,6 +146,13 @@ base::expected<std::string, std::string> Encode(SkBitmap bitmap,
     return base::unexpected(kScreenshotTooBig);
   }
   return base::ok(base::Base64Encode(*bytes));
+}
+
+void PruneDeadQueuedScreenshots() {
+  auto& queue = QueuedScreenshots();
+  std::erase_if(queue, [](const base::WeakPtr<ScreenshotJob>& job) {
+    return !job;
+  });
 }
 
 class ScreenshotJob : public content::WebContentsObserver {
@@ -90,6 +169,20 @@ class ScreenshotJob : public content::WebContentsObserver {
     if (op_id_) {
       FinishCliOp(op_id_);
     }
+    slot_.reset();
+  }
+
+  void ActivateFromQueue() {
+    queue_timer_.Stop();
+    if (!done_) {
+      slot_.reset();
+      return;
+    }
+    StartCapture();
+  }
+
+  void AcquireSlotForQueue(std::shared_ptr<ScreenshotSlot> slot) {
+    slot_ = std::move(slot);
   }
 
  private:
@@ -119,13 +212,49 @@ class ScreenshotJob : public content::WebContentsObserver {
       op_id_ = RegisterCliOp(
           options_.owner,
           base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
-                         std::string("cancelled")));
+                         std::string(kScreenshotCancelled)));
     }
+    if (ActiveScreenshots() >= kMaxActiveScreenshots) {
+      PruneDeadQueuedScreenshots();
+      if (QueuedScreenshots().size() >= kMaxQueuedScreenshots) {
+        return Fail(kScreenshotQueueFull);
+      }
+      QueuedScreenshots().push_back(weak_factory_.GetWeakPtr());
+      queue_timer_.Start(
+          FROM_HERE, kQueueDeadline,
+          base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
+                         std::string(kScreenshotQueueTimedOut)));
+      return;
+    }
+    slot_ = std::make_shared<ScreenshotSlot>(runner_);
+    StartCapture();
+  }
+
+  void StartCapture() {
+    content::WebContents* contents = web_contents();
+    content::RenderWidgetHostView* view =
+        contents ? contents->GetRenderWidgetHostView() : nullptr;
+    if (!view) {
+      return Fail("the tab has no page view to capture");
+    }
+    if (std::optional<std::string> refused = Refusal()) {
+      return Fail(*refused);
+    }
+    ScreenshotFrameTracker& tracker = ScreenshotFrameTracker::For(contents);
     hidden_ = !TabDrawsOnScreen(contents);
     if (hidden_) {
       ++CliCounts().screenshots_hidden;
     }
     capture_ = contents->IncrementCapturerCount(gfx::Size(), true, false, false);
+    if (!options_.fresh_frame) {
+      if (!hidden_ && tracker.CanReuseCommittedFrame()) {
+        instant_attempted_ = true;
+        start_generation_ = tracker.generation();
+        Copy();
+        return;
+      }
+      ++CliCounts().screenshots_instant_fallbacks;
+    }
     RequestFrame();
   }
 
@@ -134,21 +263,32 @@ class ScreenshotJob : public content::WebContentsObserver {
     if (!contents || contents->IsBeingDestroyed()) {
       return Fail("the tab closed");
     }
+    const uint64_t request_id = ++frame_request_id_;
+    ScreenshotFrameTracker& tracker = ScreenshotFrameTracker::For(contents);
+    const uint64_t started_generation = tracker.generation();
+    if (!hidden_) {
+      tracker.WatchPresentation();
+    }
     waiting_frame_ = true;
     frame_timer_.Start(FROM_HERE, kFrameWait,
                        base::BindOnce(&ScreenshotJob::FrameReady,
-                                      weak_factory_.GetWeakPtr(), false));
+                                      weak_factory_.GetWeakPtr(), request_id,
+                                      started_generation, false));
     contents->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
-        &ScreenshotJob::FrameReady, weak_factory_.GetWeakPtr()));
+        &ScreenshotJob::FrameReady, weak_factory_.GetWeakPtr(), request_id,
+        started_generation));
   }
 
-  void FrameReady(bool committed) {
-    if (!waiting_frame_) {
+  void FrameReady(uint64_t request_id,
+                  uint64_t started_generation,
+                  bool committed) {
+    if (!waiting_frame_ || request_id != frame_request_id_) {
       return;
     }
     waiting_frame_ = false;
     frame_timer_.Stop();
     frame_committed_ = frame_committed_ || committed;
+    fresh_generation_ = committed ? started_generation : 0;
     Copy();
   }
 
@@ -192,23 +332,19 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     const float scale = static_cast<float>(view->GetDeviceScaleFactor() *
                                            std::clamp(options_.scale, 0.1, 4.0));
-    gfx::Size output =
-        gfx::ToCeiledSize(gfx::ScaleSize(gfx::SizeF(source.size()), scale));
-    if (output.width() > kMaxSide || output.height() > kMaxSide ||
-        static_cast<int64_t>(output.width()) * output.height() > kMaxPixels) {
-      const double shrink = std::min(
-          {static_cast<double>(kMaxSide) / output.width(),
-           static_cast<double>(kMaxSide) / output.height(),
-           std::sqrt(static_cast<double>(kMaxPixels) /
-                     (static_cast<double>(output.width()) * output.height()))});
-      output = gfx::ToFlooredSize(gfx::ScaleSize(gfx::SizeF(output), shrink));
-    }
-    output.SetToMax(gfx::Size(1, 1));
+    const gfx::Size natural =
+        ComputeScreenshotOutputSize(source.size(), scale, 0);
+    const gfx::Size output =
+        ComputeScreenshotOutputSize(source.size(), scale, options_.max_edge);
+    downscaled_ = options_.max_edge > 0 &&
+                  (output.width() < natural.width() ||
+                   output.height() < natural.height());
     view->CopyFromSurface(
         source, output, kCopyDeadline,
         base::BindOnce(
             [](scoped_refptr<base::SequencedTaskRunner> runner,
                base::WeakPtr<ScreenshotJob> job,
+               std::shared_ptr<ScreenshotSlot> slot,
                const content::CopyFromSurfaceResult& result) {
               std::optional<SkBitmap> bitmap;
               std::string error;
@@ -217,27 +353,52 @@ class ScreenshotJob : public content::WebContentsObserver {
               } else {
                 error = CopyErrorName(result.error());
               }
-              runner->PostTask(FROM_HERE,
-                               base::BindOnce(&ScreenshotJob::Copied, job,
-                                              std::move(bitmap), error));
+              runner->PostTask(
+                  FROM_HERE,
+                  base::BindOnce(&ScreenshotJob::Copied, job, std::move(slot),
+                                 std::move(bitmap), error));
             },
-            runner_, weak_factory_.GetWeakPtr()));
+            runner_, weak_factory_.GetWeakPtr(), slot_));
   }
 
   void PolicyChanged() {
+    if (ScreenshotFrameTracker* tracker =
+            ScreenshotFrameTracker::Find(web_contents())) {
+      tracker->MarkDirty();
+    }
     if (std::optional<std::string> refused = Refusal()) {
       Fail(*refused);
     }
   }
 
-  void Copied(std::optional<SkBitmap> bitmap, std::string error) {
-    if (!bitmap || bitmap->drawsNothing()) {
+  void Copied(std::shared_ptr<ScreenshotSlot> slot,
+              std::optional<SkBitmap> bitmap,
+              std::string error) {
+    ScreenshotFrameTracker* tracker =
+        ScreenshotFrameTracker::Find(web_contents());
+    const bool instant_stale =
+        instant_attempted_ && !frame_committed_ &&
+        (!tracker || tracker->generation() != start_generation_);
+    if (!bitmap || bitmap->drawsNothing() || instant_stale) {
+      if (instant_attempted_) {
+        instant_attempted_ = false;
+        ++CliCounts().screenshots_instant_fallbacks;
+        return RequestFrame();
+      }
       if (!retried_) {
         retried_ = true;
         return RequestFrame();
       }
       return Fail("the page's surface couldn't be copied (" +
                   (error.empty() ? std::string("empty") : error) + ")");
+    }
+    if (instant_attempted_) {
+      ++CliCounts().screenshots_instant;
+    } else {
+      MarkFreshFrameReusable();
+    }
+    if (downscaled_) {
+      ++CliCounts().screenshots_downscaled;
     }
     width_ = bitmap->width();
     height_ = bitmap->height();
@@ -246,9 +407,20 @@ class ScreenshotJob : public content::WebContentsObserver {
         FROM_HERE,
         {base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-        base::BindOnce(&Encode, std::move(*bitmap), options_.png,
-                       options_.quality, options_.max_encoded_bytes),
+        base::BindOnce(&Encode, std::move(slot), std::move(*bitmap),
+                       options_.format, options_.quality,
+                       options_.max_encoded_bytes),
         base::BindOnce(&ScreenshotJob::Encoded, weak_factory_.GetWeakPtr()));
+  }
+
+  void MarkFreshFrameReusable() {
+    content::WebContents* contents = web_contents();
+    if (!fresh_generation_ || hidden_ || !contents ||
+        !TabDrawsOnScreen(contents) || Refusal()) {
+      return;
+    }
+    ScreenshotFrameTracker::For(contents).MarkCopiedFreshFrame(
+        fresh_generation_);
   }
 
   void Encoded(base::expected<std::string, std::string> data) {
@@ -260,7 +432,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     base::DictValue out;
     out.Set("data", std::move(*data));
-    out.Set("format", options_.png ? "png" : "jpeg");
+    out.Set("format", FormatName(options_.format));
     out.Set("width", width_);
     out.Set("height", height_);
     out.Set("hidden", hidden_);
@@ -269,6 +441,9 @@ class ScreenshotJob : public content::WebContentsObserver {
   }
 
   void Fail(const std::string& why) {
+    if (!done_) {
+      return;
+    }
     ++CliCounts().screenshots_failed;
     Finish(base::unexpected(why));
   }
@@ -277,11 +452,16 @@ class ScreenshotJob : public content::WebContentsObserver {
     if (!done_) {
       return;
     }
+    ScreenshotDone done = std::move(done_);
+    waiting_frame_ = false;
     frame_timer_.Stop();
-    capture_.RunAndReset();
+    queue_timer_.Stop();
+    weak_factory_.InvalidateWeakPtrs();
     Observe(nullptr);
+    capture_.RunAndReset();
+    slot_.reset();
     runner_->PostTask(FROM_HERE,
-                      base::BindOnce(std::move(done_), std::move(outcome)));
+                      base::BindOnce(std::move(done), std::move(outcome)));
     runner_->DeleteSoon(FROM_HERE, this);
   }
 
@@ -290,10 +470,17 @@ class ScreenshotJob : public content::WebContentsObserver {
   scoped_refptr<base::SequencedTaskRunner> runner_;
   base::ScopedClosureRunner capture_;
   base::OneShotTimer frame_timer_;
+  base::OneShotTimer queue_timer_;
   bool waiting_frame_ = false;
   bool frame_committed_ = false;
   bool retried_ = false;
   bool hidden_ = false;
+  bool instant_attempted_ = false;
+  bool downscaled_ = false;
+  uint64_t start_generation_ = 0;
+  uint64_t fresh_generation_ = 0;
+  uint64_t frame_request_id_ = 0;
+  std::shared_ptr<ScreenshotSlot> slot_;
   int op_id_ = 0;
   std::unique_ptr<CliPolicyWatch> policy_;
   int width_ = 0;
@@ -301,94 +488,26 @@ class ScreenshotJob : public content::WebContentsObserver {
   base::WeakPtrFactory<ScreenshotJob> weak_factory_{this};
 };
 
-std::optional<gfx::RectF> ClipFrom(const base::DictValue* clip) {
-  if (!clip) {
-    return std::nullopt;
-  }
-  const std::optional<double> x = clip->FindDouble("x");
-  const std::optional<double> y = clip->FindDouble("y");
-  const std::optional<double> width = clip->FindDouble("width");
-  const std::optional<double> height = clip->FindDouble("height");
-  if (!x || !y || !width || !height || !std::isfinite(*x) ||
-      !std::isfinite(*y) || !std::isfinite(*width) || !std::isfinite(*height) ||
-      *width <= 0 || *height <= 0 || *width > 1e5 || *height > 1e5 ||
-      std::abs(*x) > 1e6 || std::abs(*y) > 1e6) {
-    return std::nullopt;
-  }
-  return gfx::RectF(*x, *y, *width, *height);
-}
-
-}
-
-bool TabDrawsOnScreen(content::WebContents* contents) {
-  return contents && !contents->IsBeingDestroyed() &&
-         contents->GetVisibility() == content::Visibility::VISIBLE;
-}
-
-std::optional<ScreenshotOptions> ScreenshotOptionsFromCdp(
-    const base::DictValue& params) {
-  ScreenshotOptions options;
-  const std::string* format = params.FindString("format");
-  if (format && *format != "png" && *format != "jpeg") {
-    return std::nullopt;
-  }
-  if (params.FindBool("captureBeyondViewport").value_or(false) ||
-      !params.FindBool("fromSurface").value_or(true)) {
-    return std::nullopt;
-  }
-  options.png = !format || *format == "png";
-  options.clip_in_dips = true;
-  options.quality = std::clamp(params.FindInt("quality").value_or(80), 0, 100);
-  if (const base::DictValue* clip = params.FindDict("clip")) {
-    options.clip = ClipFrom(clip);
-    if (!options.clip) {
-      return std::nullopt;
+void PumpScreenshotQueue() {
+  auto& queue = QueuedScreenshots();
+  auto runner = base::SequencedTaskRunner::GetCurrentDefault();
+  while (ActiveScreenshots() < kMaxActiveScreenshots && !queue.empty()) {
+    base::WeakPtr<ScreenshotJob> next = std::move(queue.front());
+    queue.pop_front();
+    if (!next) {
+      continue;
     }
-    const std::optional<double> scale = clip->FindDouble("scale");
-    if (scale && (!std::isfinite(*scale) || *scale <= 0 || *scale > 4)) {
-      return std::nullopt;
-    }
-    options.scale = scale.value_or(1.0);
+    next->AcquireSlotForQueue(std::make_shared<ScreenshotSlot>(runner));
+    runner->PostTask(FROM_HERE,
+                     base::BindOnce(&ScreenshotJob::ActivateFromQueue, next));
   }
-  return options;
 }
 
-std::optional<ScreenshotOptions> ScreenshotOptionsFromArgs(
-    const base::DictValue& args,
-    std::string* error) {
-  ScreenshotOptions options;
-  const std::string* format = args.FindString("format");
-  if (format && *format != "png" && *format != "jpeg") {
-    *error = "format must be png or jpeg";
-    return std::nullopt;
-  }
-  options.png = format && *format == "png";
-  const std::optional<int> quality = args.FindInt("quality");
-  if (quality && (*quality < 1 || *quality > 100)) {
-    *error = "quality must be 1 to 100";
-    return std::nullopt;
-  }
-  options.quality = quality.value_or(80);
-  if (const base::DictValue* clip = args.FindDict("clip")) {
-    options.clip = ClipFrom(clip);
-    if (!options.clip) {
-      *error = "clip must be {x, y, width, height} in CSS pixels";
-      return std::nullopt;
-    }
-  }
-  const std::optional<double> scale = args.FindDouble("scale");
-  if (scale && (!std::isfinite(*scale) || *scale < 0.1 || *scale > 4)) {
-    *error = "scale must be 0.1 to 4";
-    return std::nullopt;
-  }
-  options.scale = scale.value_or(1.0);
-  options.owner = args.FindString("owner") ? *args.FindString("owner") : "";
-  if (!options.owner.empty() && !ValidCliOwner(options.owner)) {
-    *error = "bad owner";
-    return std::nullopt;
-  }
-  options.max_encoded_bytes = kMaxCliEncodedBytes;
-  return options;
+}
+
+bool ScreenshotFailureIsFinal(std::string_view error) {
+  return error == kScreenshotTooBig || error == kScreenshotQueueFull ||
+         error == kScreenshotQueueTimedOut || error == kScreenshotCancelled;
 }
 
 void CaptureTabScreenshot(content::WebContents* contents,
@@ -403,30 +522,4 @@ void CaptureTabScreenshot(content::WebContents* contents,
   ScreenshotJob::Start(contents, std::move(options), std::move(done));
 }
 
-}
-
-AC_ARGS_CALL(ac_cli_screenshot) {
-  ardia::Reply out = call.TakeReply();
-  std::optional<int> tab = call.args().FindInt("tab");
-  content::WebContents* contents = tab ? ardia::TabWithId(*tab) : nullptr;
-  if (std::optional<std::string> refused = ardia::CliTabRefusal(contents)) {
-    return out.Error(*refused);
-  }
-  std::string error;
-  std::optional<ardia::ScreenshotOptions> options =
-      ardia::ScreenshotOptionsFromArgs(call.args(), &error);
-  if (!options) {
-    return out.Error(error);
-  }
-  ardia::CaptureTabScreenshot(
-      contents, std::move(*options),
-      base::BindOnce(
-          [](ardia::Reply out,
-             base::expected<base::DictValue, std::string> outcome) {
-            if (!outcome.has_value()) {
-              return out.Error(outcome.error());
-            }
-            out.Send(std::move(outcome.value()));
-          },
-          std::move(out)));
 }

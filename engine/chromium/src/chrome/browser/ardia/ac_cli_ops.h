@@ -48,6 +48,9 @@ struct EngineCliCounts {
   uint64_t screenshots = 0;
   uint64_t screenshots_hidden = 0;
   uint64_t screenshots_failed = 0;
+  uint64_t screenshots_downscaled = 0;
+  uint64_t screenshots_instant = 0;
+  uint64_t screenshots_instant_fallbacks = 0;
   uint64_t cancelled = 0;
   uint64_t clicks_unverified = 0;
   uint64_t refused = 0;

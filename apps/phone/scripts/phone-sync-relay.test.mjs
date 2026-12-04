@@ -41,7 +41,7 @@ test("start isn't refused by a saved relay pid that another user's process took 
   assert.doesNotMatch(start.stderr, /a relay already runs/);
 });
 
-test("the relay runs as a single copied file, as docs/phone.md deploys it", (t) => {
+test("the relay runs as a single copied file, as apps/phone/ARCHITECTURE.md deploys it", (t) => {
   const { base, work } = savedRelay(t, { every: 3 });
   const alone = join(base, "phone-sync-relay.mjs");
   copyFileSync(relay, alone);

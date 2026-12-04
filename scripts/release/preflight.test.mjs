@@ -48,8 +48,8 @@ function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0"
     join(dir, PLIST),
     `<plist version="1.0">\n<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${plistVersion}</string>\n\t<key>CFBundleVersion</key>\n\t<string>${plistBuild}</string>\n</dict>\n</plist>\n`,
   );
-  mkdirSync(join(dir, "docs/release-notes"), { recursive: true });
-  if (notes !== null) writeFileSync(join(dir, `docs/release-notes/${version}.md`), notes);
+  mkdirSync(join(dir, "apps/site/src/content/release-notes"), { recursive: true });
+  if (notes !== null) writeFileSync(join(dir, `apps/site/src/content/release-notes/${version}.md`), notes);
   return dir;
 }
 
@@ -132,7 +132,7 @@ test("ARDIA_VERSION must be the version, except for a local candidate, which tak
   for (const mode of ["release", "dry-run"]) {
     const result = await run({ version: "1.2.3", root, mode });
     assert.match(result.fails.join("\n"), /ARDIA_VERSION is 1.2.2: commit the bump to 1.2.3/, mode);
-    assert.match(result.fails.join("\n"), /no docs\/release-notes\/1.2.3.md/, mode);
+    assert.match(result.fails.join("\n"), /no apps\/site\/src\/content\/release-notes\/1\.2\.3\.md/, mode);
   }
   const candidate = await run({ version: "1.2.3", root, mode: "candidate" });
   assert.deepEqual(candidate.fails, []);

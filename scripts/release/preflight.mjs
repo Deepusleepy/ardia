@@ -11,7 +11,7 @@ const USAGE = `usage: scripts/release/preflight.mjs <version> [--mode release|dr
 
 Checks in a few seconds what would stop the release of <version> later, with one
 network request (the published appcast):
-  the version fits a channel; docs/release-notes/<version>.md exists, has a body
+  the version fits a channel; apps/site/src/content/release-notes/<version>.md exists, has a body
   and its frontmatter reads; ARDIA_VERSION, ARDIA_BUILD and ARDIA_MIN_MACOS each
   have exactly one value in version.env and ARDIA_VERSION is <version>; the GPUI
   app's Info.plist template takes both from the build;
@@ -171,8 +171,8 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
   }
   pass(`version ${version} is a ${channel}`);
 
-  const notesPath = join(root, "docs/release-notes", `${version}.md`);
-  const notesName = `docs/release-notes/${version}.md`;
+  const notesPath = join(root, "apps/site/src/content/release-notes", `${version}.md`);
+  const notesName = `apps/site/src/content/release-notes/${version}.md`;
   if (!existsSync(notesPath)) {
     if (mode === "candidate") note(`no ${notesName}: the candidate uses a placeholder`);
     else fail(`no ${notesName}: write and commit the notes first`);

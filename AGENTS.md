@@ -28,7 +28,7 @@ Every change must look right, run faster, fail gracefully, and pipe cleanly.
 - **Move fast & work in parallel.** Don't break work into artificial phases or ask about details you can decide. Run independent checks, builds, and subagents in parallel; only timing measurements run sequentially and interleaved with their control.
 - **Goals run until met.** A target ("until 10/10", "until green") continues iterating (fix -> measure -> re-check) until reached or blocked on a user decision. In perf loops, merge only changes that beat run-to-run variance on-device with zero regressions.
 - **Every bug gets three questions.** Answer in the PR: (1) why it happened, (2) why no test/check/review caught it, (3) where siblings sit — search, reproduce, fix siblings, and close the gap.
-- **Dia parity with numbers.** Match Dia's UI and UX (`docs/dia-feature-parity.md`, `docs/dia-spec.md`) with Arc's sidebar layout; verify against captures in the same crop and state across layouts and modes (vertical/horizontal tabs, docked/floating sidebar, minimalism, light/dark, nested groups). High-frequency interactions stay instant and snappy with zero bounce or overshoot; rare large transitions may use soft springs and glass.
+- **Dia parity with numbers.** Match Dia's UI and UX (`spec/dia-parity.md`, `spec/dia-spec.md`) with Arc's sidebar layout; verify against captures in the same crop and state across layouts and modes (vertical/horizontal tabs, docked/floating sidebar, minimalism, light/dark, nested groups). High-frequency interactions stay instant and snappy with zero bounce or overshoot; rare large transitions may use soft springs and glass.
 - **Verify on the real path before pushing.** Start fixes from a failing real-path test or real-input reproduction (`cua-driver` or `ARDIA_TEST_INPUT=1` control socket), confirm it fails with the fix reverted, and attach before/after proof for user-visible changes. Run checks in proportion:
   - Rust (`crates/`): `scripts/gpui-checks.sh --touched fmt lint clippy test` (via `scripts/agent/run`); also run `--ci --runner ubuntu` when touching `cfg(not(macos))` paths.
   - Shared UI (`apps/browser`, `packages/`): `node apps/browser/src/conventions.test.mjs`, package tests, and `tsrs` typecheck.
@@ -57,6 +57,8 @@ Load the relevant guide or skill on demand before starting work in that area:
 
 - `crates/`: GPUI desktop app (`ardia-app`, `ardia-ui`, `ardia-state`, `ardia-theme`, `ardia-telemetry`, `ardia-profile`, `ardia-engine`); `third_party/gpui/` vendored GPUI fork.
 - `engine/`: ArdiaCore (`engine/chromium` `//chrome/browser/ardia`, `engine/ardiacore` `//ardia/core`, `engine/ardiacore-linux`, `engine/patches`).
-- `apps/phone/`, `packages/phone/`: Expo iOS + Android apps and native Swift/Kotlin modules.
+- `spec/`: cross-cutting product specs (`dia-parity.md`, `dia-spec.md`, `privacy.md`, `config.md`, `control-socket.md`, `automation.md`, `cli.md`, `feedback.md`, `omnibox-ux.md`, `peek-motion.md`, `onboarding-redesign.md`, `engine/`, `known-issues/`, `research/`).
+- `assets/brand/`: Ardia brand marks and icon build scripts.
+- `apps/phone/`, `packages/phone/`: Expo iOS + Android apps (`apps/phone/AGENTS.md`, `ARCHITECTURE.md`) and native Swift/Kotlin modules.
 - `apps/browser/`, `apps/desktop/`, `packages/{ardiacore,core,core-rs,demo,demo-shell,hostapi,import,plugin-broker,shaders,sync}`: shared cores, host API schema, web demo, and shared desktop UI.
-- `apps/site/` (`ardia.dev`), `apps/docs/` (`docs.ardia.dev`), `apps/dashboard/`, `apps/videos/`, `infra/`, `extras/`, `scripts/`, `patches/`, `version.env`.
+- `apps/site/` (`ardia.dev`, with release notes in `src/content/release-notes/`), `apps/docs/` (`docs.ardia.dev`), `apps/dashboard/`, `apps/videos/`, `infra/`, `extras/`, `scripts/`, `patches/`, `version.env`.

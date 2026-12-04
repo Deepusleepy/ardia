@@ -143,7 +143,7 @@ elif [ "${PUBLISH_NEW_FEED:-0}" = 1 ] || [ "$dry" = 1 ]; then
   echo "note: $stable_tag has no usable appcast.xml: $version starts the feed"
   cp "$built" "$merged"
 else
-  die "$stable_tag has no usable appcast.xml (missing, empty or not a whole Sparkle appcast), so publishing would start a feed without every earlier release: put the last good one back (docs/releasing.md › Feed recovery), or set PUBLISH_NEW_FEED=1 if $version really starts the feed"
+  die "$stable_tag has no usable appcast.xml (missing, empty or not a whole Sparkle appcast), so publishing would start a feed without every earlier release: put the last good one back (.agents/guides/releasing-reference.md › Feed recovery), or set PUBLISH_NEW_FEED=1 if $version really starts the feed"
 fi
 appcast check-above "$merged" "$version"
 if [ "$channel" = stable ]; then

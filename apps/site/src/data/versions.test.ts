@@ -23,7 +23,7 @@ test("release notes sort by UTC publication date, then by numeric version", () =
 
 test("the first two 0.2.50 nightlies use their UTC publication dates", () => {
   const date = (version: string) => {
-    const note = new URL(`../../../../docs/release-notes/${version}.md`, import.meta.url);
+    const note = new URL(`../content/release-notes/${version}.md`, import.meta.url);
     return readFileSync(note, "utf8").match(/^---\ndate: (\d{4}-\d{2}-\d{2})$/m)?.[1];
   };
 

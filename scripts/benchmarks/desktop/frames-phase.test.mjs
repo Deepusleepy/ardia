@@ -79,7 +79,7 @@ test("thread CPU time: the difference between the last tick before the window an
 });
 
 test("ratchet: a count with no proof is advisory, one with proof gates", () => {
-  const ratchet = { proof: { layoutPasses: null, uiBlocks: "docs/perf/frames.md" }, ceilings: { "tab switch": { layoutPasses: 25, uiBlocks: 100 } } };
+  const ratchet = { proof: { layoutPasses: null, uiBlocks: "scripts/benchmarks/perf/frames.md" }, ceilings: { "tab switch": { layoutPasses: 25, uiBlocks: 100 } } };
   const rows = ratchetCheck(runs("tab switch", [{ layoutPasses: 30, uiBlocks: 120 }]), ratchet);
   assert.deepEqual(rows.map((r) => [r.key, r.over, r.proven]), [["layoutPasses", true, false], ["uiBlocks", true, true]]);
 });

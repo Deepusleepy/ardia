@@ -45,7 +45,7 @@ git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || die "$root isn't a git che
 pinned=$(git -C "$root" rev-parse --verify "${ARDIACORE_ENGINE_COMMIT:-HEAD}^{commit}") || die "$root has no commit ${ARDIACORE_ENGINE_COMMIT:-HEAD} to match a prebuilt engine to"
 key_paths=($(key --paths))
 dirty=$(git -C "$root" status --porcelain -- "${key_paths[@]}" | cut -c4- | awk 'NR <= 5' | paste -sd ',' - | sed 's/,/, /g')
-[ -z "$dirty" ] || [ "$describe" = 1 ] || die "$dirty (in the macOS engine key) have uncommitted changes, and no prebuilt has them: build the engine (docs/engine-build.md)"
+[ -z "$dirty" ] || [ "$describe" = 1 ] || die "$dirty (in the macOS engine key) have uncommitted changes, and no prebuilt has them: build the engine (spec/engine/build.md)"
 tree=$(key "$pinned")
 adopted="$store/${tree:0:12}"
 if [ -n "$adopt" ]; then
@@ -132,7 +132,7 @@ if [ -z "$entry" ]; then
     skipped=$((skipped + 1))
     [ "$skipped" -lt 200 ] || break
   done < <(git -C "$root" rev-list "$pinned" -- "${key_paths[@]}")
-  [ -n "$found" ] || die "no prebuilt engine for this checkout or any earlier one: build the engine (docs/engine-build.md)"
+  [ -n "$found" ] || die "no prebuilt engine for this checkout or any earlier one: build the engine (spec/engine/build.md)"
   version=$(awk '{ print $2 }' <<<"$found")
   if [ "$nearest" = 0 ]; then
     die "no prebuilt engine for this checkout's engine key ($skipped engine commits since $version's). Check out \

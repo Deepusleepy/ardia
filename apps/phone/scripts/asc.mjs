@@ -878,7 +878,7 @@ function preflightGaps(iosDir, defaultBrowser) {
   const info = contents(infoPath);
   if (info === null) gaps.push(`${shown(infoPath)} is missing`);
   else if (!/<key>ITSAppUsesNonExemptEncryption<\/key>\s*<(true|false)\/>/.test(info)) {
-    gaps.push(`${shown(infoPath)} doesn't answer export compliance: set ITSAppUsesNonExemptEncryption (docs/phone.md › Export compliance)`);
+    gaps.push(`${shown(infoPath)} doesn't answer export compliance: set ITSAppUsesNonExemptEncryption (apps/phone/ARCHITECTURE.md › Export compliance)`);
   }
   const privacyPath = join(iosDir, "PrivacyInfo.xcprivacy");
   if (!/<plist/.test(contents(privacyPath) ?? "")) gaps.push(`${shown(privacyPath)} is missing: App Review refuses an app without its privacy manifest`);
@@ -963,7 +963,7 @@ async function processedBuild(appId, number, wanted, timeout) {
         if (declaration !== "APPROVED") {
           refuse(
             `${subject} declares non-exempt encryption and ${declaration ? `its encryption declaration is ${declaration}` : "has no encryption declaration"}; ` +
-              "App Review needs an approved one (docs/phone.md › Export compliance)",
+              "App Review needs an approved one (apps/phone/ARCHITECTURE.md › Export compliance)",
           );
         }
         console.log(`${subject} declares non-exempt encryption under an approved encryption declaration`);
@@ -1992,10 +1992,10 @@ try {
   if (!(error instanceof ApiError)) throw error;
   console.error(`asc: App Store Connect answered ${error.message}`);
   if (command === "app-store" && error.status === 403) {
-    console.error("asc: submitting for App Review needs a key with the App Manager role (docs/phone.md › The App Store)");
+    console.error("asc: submitting for App Review needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
   }
   if (command === "listing" && error.status === 403) {
-    console.error("asc: editing the App Store listing needs a key with the App Manager role (docs/phone.md › The App Store)");
+    console.error("asc: editing the App Store listing needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
   }
   process.exit(1);
 }

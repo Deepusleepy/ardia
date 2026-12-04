@@ -1097,7 +1097,7 @@ class Android:
                 steps += [(i * 3400, "swipe", x, y, x, 1300, 260), (i * 3400 + 1700, "tap", "focused_card")]
             return [self.window(name, "main", lambda folder: self.touch(steps, folder))]
         if name == "mini-player":
-            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (docs/phone.md, mini_player_* counts are iPhone only)"}]
+            return [{"part": "main", "skipped": "Android has no mini player at this commit; it is an iPhone feature (apps/phone/ARCHITECTURE.md, mini_player_* counts are iPhone only)"}]
         if name == "pinch-zoom":
             return [{"part": "main", "skipped": "two-finger input on the F4 is the agentos gesture runbook step (android-window pinch-zoom main)"}]
         raise SystemExit(f"unknown scenario {name}")

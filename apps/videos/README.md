@@ -65,7 +65,7 @@ Martian Mono, with the tie's blue and the stamp's red.
 - `kit.tsx` has the window (real footage, the macOS corner and shadow, a camera that can aim a window's corner at
   the frame, and motion blur used only on the dive), the pointer, the trackpad glyph, the type styles, the springs
   and the paper.
-- `Mark.tsx` draws the logo (docs/brand/ardia): the hills and the sun as two layers cut from the same painting, so
+- `Mark.tsx` draws the logo (assets/brand/ardia): the hills and the sun as two layers cut from the same painting, so
   the sun can rise from behind the hills, hop and glow while the hills rise, lean and shove. Pure in time.
 - `Film.tsx` places the shots on the beat grid and plays the score. `footage.json` indexes the captured frames;
   `scripts/capture/composite.py` writes it.
@@ -118,7 +118,7 @@ It ends on a chat callback ("it's all in the folder 📁") and the end card. Cap
 
 ### Footage
 
-Every Ardia pixel is captured from hidden Debug instances whose `sharedFolders` location is a scratch folder they share. The sync is the app's own (`docs/shared-folders.md`, "Testing it"), and nothing touches iCloud Drive.
+Every Ardia pixel is captured from hidden Debug instances whose `sharedFolders` location is a scratch folder they share. The sync is the app's own (`packages/sync/shared-folders.md`, "Testing it"), and nothing touches iCloud Drive.
 
 ```bash
 scripts/capture/sf-run.sh <Debug Ardia.app> <scratch dir>          # Priya and Tomás: share, add, drop, rename, reorder, subfolder

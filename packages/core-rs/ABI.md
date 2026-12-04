@@ -95,8 +95,8 @@ it: the Linux engine copies those three, so adding to them moves the Linux engin
 Linux or Windows updater to it folds it into `ardia_core` (one `use` in `ardia-ffi` and the GN targets). Until then,
 don't link both cargo static libraries into one binary: each carries Rust's standard library.
 
-It verifies the signed Linux self-update manifest (`ardia-linux-update 1`, see `docs/linux-port.md` › Signed
-manifest), the signed Windows JSON update manifest (`windows-update.json` + `.sig`, see `docs/windows.md` › Updates),
+It verifies the signed Linux self-update manifest (`ardia-linux-update 1`, see `scripts/linux/linux-port.md` › Signed
+manifest), the signed Windows JSON update manifest (`windows-update.json` + `.sig`, see `scripts/windows/windows.md` › Updates),
 and compares versions and channels:
 
 - `ardia_update_verify_linux` checks, in this order: the kind (`ARDIA_UPDATE_KIND_*`) and the 32-byte public key

@@ -2,7 +2,7 @@ id: list-outside-virtual-list
 language: rust
 severity: error
 message: "lists and grids go through the shared helper in crates/ardia-ui/src/primitives/virtual_list.rs"
-note: "One virtualizer keeps overscan, keyed scroll memory and grid layout the same everywhere (docs/gpui-virtual-list.md)."
+note: "One virtualizer keeps overscan, keyed scroll memory and grid layout the same everywhere (.agents/guides/gpui-virtual-list.md)."
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

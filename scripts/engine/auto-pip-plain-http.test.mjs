@@ -7,7 +7,7 @@ const patch = readFileSync(
   fileURLToPath(new URL("../../engine/patches/chromium-auto-pip-global-switch.patch", import.meta.url)),
   "utf8",
 );
-const docs = (name) => readFileSync(fileURLToPath(new URL(`../../docs/${name}`, import.meta.url)), "utf8");
+const repoFile = (rel) => readFileSync(fileURLToPath(new URL(`../../${rel}`, import.meta.url)), "utf8");
 
 const hunks = (() => {
   const files = patch.split(/^diff --git /m).filter(Boolean);
@@ -78,6 +78,6 @@ test("hunk headers match their bodies and account for earlier additions", () => 
 });
 
 test("the parity and engine docs say plain-http pages are eligible", () => {
-  assert.match(docs("engine-build.md"), /chromium-auto-pip-global-switch\.patch`[^\n]*plain http/);
-  assert.match(docs("dia-feature-parity.md"), /Auto.PiP on tab switch[^\n]*plain[- ]http/);
+  assert.match(repoFile("spec/engine/build.md"), /chromium-auto-pip-global-switch\.patch`[^\n]*plain http/);
+  assert.match(repoFile("spec/dia-parity.md"), /Auto.PiP on tab switch[^\n]*plain[- ]http/);
 });

@@ -6,7 +6,7 @@ import { z } from "astro/zod";
 const releaseNotes = defineCollection({
   loader: glob({
     pattern: "[0-9]*.md",
-    base: "../../docs/release-notes",
+    base: "src/content/release-notes",
     generateId: ({ entry }) => entry.replace(/\.md$/, ""),
   }),
   schema: z.object({

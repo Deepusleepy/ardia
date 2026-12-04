@@ -184,7 +184,7 @@ class BorderlessFrameTests(unittest.TestCase):
         self.contains('frame->SchedulePaint();\n  HideCaptionButtons();', refresh)
 
     def test_the_docs_say_what_the_frame_does(self):
-        docs = (ROOT.parents[1] / 'docs/linux-port.md').read_text()
+        docs = (ROOT.parents[1] / 'scripts/linux/linux-port.md').read_text()
         outer = docs[docs.index('- **Outer frame.**'):]
         outer = outer[:outer.index('- **Menu button.**')]
         self.contains('chromium-linux-borderless-frame.patch', outer)

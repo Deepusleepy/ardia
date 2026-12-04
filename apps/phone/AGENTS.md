@@ -1,7 +1,7 @@
 # Phone: iPhone and Android
 
 Rules for `apps/phone` and `packages/phone`. The root `AGENTS.md` still applies; the phone's architecture and
-tooling are in `docs/phone.md`.
+tooling are in `apps/phone/ARCHITECTURE.md`.
 
 ## Platform capabilities
 
@@ -58,12 +58,12 @@ These are decided and are not gaps:
 - Full Page screenshots on iPhone is Capture more on Android.
 - Page Zoom scales the whole page on iPhone and only the text on Android (`pageZoomScalesTextOnly`, #5711).
   WebView has no equivalent to `WKWebView.pageZoom`. The three attempts and their failures are in
-  [the phone docs](../../docs/phone.md#the-page-view).
+  [the phone docs](ARCHITECTURE.md#the-page-view).
 - Clearing cookies and cache on Android clears all time. History follows the chosen range. The WebView APIs are
-  listed in [the phone docs](../../docs/phone.md#the-page-view).
+  listed in [the phone docs](ARCHITECTURE.md#the-page-view).
 - Incognito on Android requires System WebView profile support (`MULTI_PROFILE`, added in WebView 119).
   On older WebViews, Ardia asks for a WebView update.
 - iPhone puts open and archived tabs in Spotlight (#5712). We found no documented way for a sideloaded app to put
-  those tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](../../docs/phone.md#system-entry-points-on-android).
+  those tabs in Pixel system search on Android 15 or 16. See [System entry points on Android](ARCHITECTURE.md#system-entry-points-on-android).
 - Synced passwords fill only in Ardia's own tabs, including private tabs, on both iPhone and Android
   (owner, 2026-12-03).

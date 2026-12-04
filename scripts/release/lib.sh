@@ -7,7 +7,7 @@ die() { echo "error: $*" >&2; exit 1; }
 sparkle_key_file_ok() {
   local file="$1"
   [ -n "$file" ] || {
-    echo "error: set SPARKLE_KEY_FILE to the Sparkle EdDSA key file (CI's SPARKLE_ED_PRIVATE_KEY; docs/releasing.md): the release scripts never read the login keychain" >&2
+    echo "error: set SPARKLE_KEY_FILE to the Sparkle EdDSA key file (CI's SPARKLE_ED_PRIVATE_KEY; .agents/guides/releasing-reference.md): the release scripts never read the login keychain" >&2
     return 1
   }
   [ -f "$file" ] && [ -s "$file" ] || { echo "error: SPARKLE_KEY_FILE ($file) is missing or empty" >&2; return 1; }

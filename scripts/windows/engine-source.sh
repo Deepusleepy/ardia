@@ -49,11 +49,11 @@ The source of Ardia for Windows, build $build ($version), besides Ardia's own re
 
 Ardia's engine, its patches and build scripts, at the commit this build's engine was built from:
   https://github.com/$repo/tree/$engine_source
-  How to build the engine: docs/engine-build-windows.md there.
+  How to build the engine: spec/engine/build-windows.md there.
 
 Ardia's app, at this build's commit:
   https://github.com/$repo/tree/$commit
-  How to build the app: docs/windows.md there.
+  How to build the app: scripts/windows/windows.md there.
 
 Chromium $chromium (BSD-3-Clause and others):
   https://chromium.googlesource.com/chromium/src/+/refs/tags/$chromium

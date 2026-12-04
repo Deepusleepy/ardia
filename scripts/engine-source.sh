@@ -35,7 +35,7 @@ The source of $shipped, besides Ardia's own repository.
 
 Ardia, with the engine's patches and build scripts:
   $REPO_URL/tree/$ref
-  How to build it: docs/engine-build.md there.
+  How to build it: spec/engine/build.md there.
 
 Chromium $chromium (BSD-3-Clause and others):
   https://chromium.googlesource.com/chromium/src/+/refs/tags/$chromium

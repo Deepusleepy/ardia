@@ -169,7 +169,7 @@ class WindowCornersTests(unittest.TestCase):
         self.assertLess(report.index('RoundWindowCorners();'), report.index('if (window_id_.empty() ||'))
 
     def test_the_docs_give_the_rule(self):
-        docs = (REPO / 'docs/linux-port.md').read_text()
+        docs = (REPO / 'scripts/linux/linux-port.md').read_text()
         outer = docs[docs.index('- **Outer frame.**'):]
         outer = outer[:outer.index('- **Menu button.**')]
         for phrase in ('GetWindowRoundedCorners', 'server-side', 'ac_desktop_window_corners.h', 'overflow', 'per window',

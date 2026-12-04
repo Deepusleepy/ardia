@@ -13,7 +13,7 @@ setup() {
   for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_PROVISIONING_PROFILE SPARKLE_ED_PRIVATE_KEY; do
     [ -n "${!name:-}" ] || missing+=("$name")
   done
-  [ ${#missing[@]} = 0 ] || die "missing secrets: ${missing[*]} (docs/releasing.md › CI releases)"
+  [ ${#missing[@]} = 0 ] || die "missing secrets: ${missing[*]} (.agents/guides/releasing-reference.md › CI releases)"
   import_identity
   setup_rest
 }

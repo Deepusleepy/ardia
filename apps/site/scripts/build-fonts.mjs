@@ -21,7 +21,7 @@ function walk(dir, files = []) {
   }
   return files;
 }
-for (const file of [...walk(join(site, "src")), ...walk(join(site, "../../docs/release-notes"))])
+for (const file of walk(join(site, "src")))
   for (const c of readFileSync(file, "utf8")) chars.add(c.codePointAt(0));
 
 function parseRange(range) {

@@ -1260,7 +1260,7 @@ if (ARGS.includes("--expired")) {
       console.log(annotation(warning));
     }
     const failing = breaches(markers);
-    assert.equal(failing.length, 0, `.only, or an expiry that isn't a date (docs/conventions.md, expiring-skip):\n${failing.join("\n")}`);
+    assert.equal(failing.length, 0, `.only, or an expiry that isn't a date (.agents/guides/conventions.md, expiring-skip):\n${failing.join("\n")}`);
   });
   const scratchRepos = () => {
     const base = mkdtempSync(posix.join(tmpdir(), "conventions-repo-"));
@@ -1365,7 +1365,7 @@ if (ARGS.includes("--expired")) {
     assert.equal(
       problems.length,
       0,
-      `Conventions check (docs/conventions.md). New violations fail; fixed ones must leave the baseline (node apps/browser/src/conventions.test.mjs --write-baseline):\n${problems.join("\n")}`,
+      `Conventions check (.agents/guides/conventions.md). New violations fail; fixed ones must leave the baseline (node apps/browser/src/conventions.test.mjs --write-baseline):\n${problems.join("\n")}`,
     );
   });
 }

@@ -1219,7 +1219,7 @@
       }
     }
   ],
-  "method": "docs/perf/vs-browsers.md",
+  "method": "scripts/benchmarks/perf/vs-browsers.md",
   "notes": [
     "One harness drives all four from outside the app over CDP, the same local test pages served from 127.0.0.1, one instance at a time, browsers interleaved per run and rotated each round.",
     "Every run starts from its own copy of a template profile made once per browser (one launch, the test page open, 90 s to settle, quit), with HOME pointed into it; default settings, built-in ad blockers as shipped.",

@@ -35,6 +35,8 @@ interface BotMetrics {
   durationMs: Histogram;
   tokens: Counter;
   toolCalls: Counter;
+  releaseStatusRefreshes: Counter;
+  releaseStatusUpdates: Counter;
 }
 
 let sdk: NodeSDK | undefined;
@@ -112,6 +114,12 @@ export function startTelemetry(config: BotConfig): void {
     toolCalls: meter.createCounter("ardia.bot.tool_calls.total", {
       description: "Total bot lookup tool invocations",
     }),
+    releaseStatusRefreshes: meter.createCounter("ardia.bot.release_status.refreshes.total", {
+      description: "Total release status tracker refreshes by status",
+    }),
+    releaseStatusUpdates: meter.createCounter("ardia.bot.release_status.updates.total", {
+      description: "Total Discord release status embed updates by action and status",
+    }),
   };
 }
 
@@ -133,6 +141,20 @@ export function recordToolCall(toolName: string, status: "ok" | "error", duratio
   });
   if (consoleDebug) {
     console.log(JSON.stringify({ event: "bot_tool_call", tool: toolName, status, durationMs }));
+  }
+}
+
+export function recordReleaseStatusRefresh(status: "ok" | "error"): void {
+  botMetrics?.releaseStatusRefreshes.add(1, { status });
+  if (consoleDebug) {
+    console.log(JSON.stringify({ event: "bot_release_status_refresh", status }));
+  }
+}
+
+export function recordReleaseStatusUpdate(action: "created" | "edited", status: "ok" | "error"): void {
+  botMetrics?.releaseStatusUpdates.add(1, { action, status });
+  if (consoleDebug) {
+    console.log(JSON.stringify({ event: "bot_release_status_update", action, status }));
   }
 }
 

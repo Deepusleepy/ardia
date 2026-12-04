@@ -9,7 +9,7 @@ Ardia's own source files are licensed under the Apache License, Version 2.0 (see
 may be combined into a GPL-3.0 work, so they keep that licence on their own.
 
 Corresponding Source: every release's notes on GitHub (https://github.com/ardia-browser/ardia/releases) link the
-repository at that release's tag, with the engine's patch series and build scripts (engine/, docs/engine-build.md),
+repository at that release's tag, with the engine's patch series and build scripts (engine/, spec/engine/build.md),
 and the release's ArdiaCore-<tree>-source.tar.xz, which holds the Helium sources the engine was built from and says
 where Chromium's source is.
 

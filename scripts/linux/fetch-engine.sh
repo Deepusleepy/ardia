@@ -60,7 +60,7 @@ mapfile -t key_paths < <(engine_key --paths)
 [ "${#key_paths[@]}" -gt 0 ] || die "engine/engine-key.sh --platform linux --paths listed nothing"
 dirty=$(git -C "$root" status --porcelain -- "${key_paths[@]}" | cut -c4- | awk 'NR <= 5' | paste -sd ',' - | sed 's/,/, /g')
 [ -z "$dirty" ] \
-  || die "$dirty (in the Linux engine key, engine/engine-key.sh --platform linux) has uncommitted changes, and no prebuilt engine has them: build the engine (docs/linux-port.md)"
+  || die "$dirty (in the Linux engine key, engine/engine-key.sh --platform linux) has uncommitted changes, and no prebuilt engine has them: build the engine (scripts/linux/linux-port.md)"
 key=$(engine_key) || die "couldn't compute this checkout's engine key (engine/engine-key.sh --platform linux)"
 
 remote_rows="" remote_loaded=0

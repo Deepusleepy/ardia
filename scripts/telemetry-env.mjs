@@ -5,7 +5,7 @@ import { join } from "node:path";
 const FILE = join(homedir(), ".config/ardia/telemetry.env");
 
 export function telemetryEnv() {
-  if (!existsSync(FILE)) throw new Error(`${FILE} is missing (docs/growth.md, Telemetry)`);
+  if (!existsSync(FILE)) throw new Error(`${FILE} is missing (apps/site/growth.md, Telemetry)`);
   const env = {};
   for (const line of readFileSync(FILE, "utf8").split("\n")) {
     const match = /^\s*([A-Z0-9_]+)=(.*)$/.exec(line);

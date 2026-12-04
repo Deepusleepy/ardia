@@ -166,17 +166,17 @@ test("every Ardia hold that keeps a tab visible goes through KeepTabVisible, whi
 test("the Windows engine accepts the shared patch and both engine docs have a row for it", () => {
   const accepted = read("../../../scripts/windows/engine/accepted-patches.txt").split("\n");
   assert.ok(accepted.includes(patchName), "scripts/windows/engine/accepted-patches.txt does not list it");
-  const docs = read("../../../docs/engine-build.md");
+  const docs = read("../../../spec/engine/build.md");
   const row = docs.split("\n").find((line) => line.includes(`\`${patchName}\``)) ?? "";
-  assert.ok(row, `docs/engine-build.md has no row for ${patchName}`);
+  assert.ok(row, `spec/engine/build.md has no row for ${patchName}`);
   assert.ok(
     row.includes("KeepTabVisible") && /tab capture/.test(row),
     "the row does not say what stays as in Chrome",
   );
-  const windows = read("../../../docs/engine-build-windows.md");
+  const windows = read("../../../spec/engine/build-windows.md");
   assert.ok(
     windows.split("\n").some((line) => line.includes(`\`${patchName}\``) && line.includes("applies")),
-    "docs/engine-build-windows.md has no row for it",
+    "spec/engine/build-windows.md has no row for it",
   );
 });
 

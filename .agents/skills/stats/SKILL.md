@@ -23,7 +23,7 @@ script already drew, so don't build a page. Without a window in the question, us
 Only go further when the report doesn't answer the question:
 - an error listed under **Errors** that isn't noise: find the cause and fix it (AGENTS.md);
 - a number the report doesn't have: `node scripts/telemetry-sql.mjs "<query>; <query>"` (all in one call),
-  with the queries in [queries.md](queries.md) and the event meanings in `docs/growth.md` ("Telemetry");
+  with the queries in [queries.md](queries.md) and the event meanings in `apps/site/growth.md` ("Telemetry");
 - installs per version and per day: `node scripts/update-checks.mjs`;
 - DAU/WAU/MAU trends or splits by version, channel, macOS or chip: the `daily_active` queries in
   [queries.md](queries.md). WAU and MAU are calendar week (ISO, Monday) and calendar month, in UTC, not rolling.
@@ -33,5 +33,5 @@ If `~/.config/ardia/telemetry.env` is missing, the report says so; ask the owner
 Copies on 0.2.17 or earlier send their opt-in events to PostHog Cloud, which nothing reads; the report
 names those versions when they still check for updates.
 
-Add a dated entry to the Log in `docs/growth.md` only for something worth remembering (a launch, a release's
+Add a dated entry to the Log in `apps/site/growth.md` only for something worth remembering (a launch, a release's
 first day, a spike, a fix), after replying, and commit it.

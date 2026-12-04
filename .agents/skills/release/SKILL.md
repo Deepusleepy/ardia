@@ -9,14 +9,14 @@ The GPUI release workflow runs on `main`. The legacy React Native and WebUI gate
 
 A release is: notes → version bump → `scripts/release.sh` → smoke test → GitHub release → site deploy.
 The build and the publishing run in GitHub Actions: the **Release** workflow (`.github/workflows/release.yml`,
-`docs/releasing.md` › CI releases) runs `release.sh`, signs, notarizes and publishes.
+`.agents/guides/releasing-reference.md` › CI releases) runs `release.sh`, signs, notarizes and publishes.
 Locally you write the notes, bump the version, publish the engine when `engine/` changed, smoke-test, run the
 stable perf gate and the site's Ardia-only benchmarks, and update the site.
 Users get it through Sparkle (Ardia › Check for Updates…), and the first launch of the new version
 opens `https://ardia.dev/release-notes#<version>`. So the release isn't done until the site is
 deployed with the new entry — otherwise that tab opens on a page that doesn't mention the update.
 
-There are two channels (`docs/releasing.md` › Channels):
+There are two channels (`.agents/guides/releasing-reference.md` › Channels):
 
 - **Nightly** (`0.2.37-nightly.1`): fast iteration, one fix at a time. Only the focused checks for what changed run,
   plus the quick perf gate (5 rows against the previous nightly, step 5); no perf ratchet, no stable perf gate, no
@@ -47,8 +47,8 @@ For each fix:
    ```
    - Version: `<next stable>-nightly.<n>`, where the next stable is `$stable` with the patch bumped and `<n>` counts up
      from 1 since `$stable` (`git tag -l "v<next stable>-nightly.*"`). The build number goes up by one, as always.
-   - Notes: `docs/release-notes/<version>.md` with the usual frontmatter and headline
-     (`docs/release-notes/README.md` › Nightlies). Source: `git log $prev..HEAD -- apps/browser packages engine`.
+   - Notes: `apps/site/src/content/release-notes/<version>.md` with the usual frontmatter and headline
+     (`apps/site/src/content/release-notes/README.md` › Nightlies). Source: `git log $prev..HEAD -- apps/browser packages engine`.
    - Bump and build: step 3 below, with `scripts/release.sh <version>` (the `-nightly.<n>` version makes it a nightly).
    - Smoke test: `.claude/skills/release/scripts/smoke.sh <version> ${prev#v}`. Its update test runs the nightly's own
      appcast item twice: a copy of the previous build on Stable must not be offered it, one on Nightly must install it.
@@ -63,7 +63,7 @@ For each fix:
      It runs `scripts/benchmarks/desktop/quick-gate.sh` on mini under the perflab lock: CI's signed candidate against
      the previous published nightly (its DMG from GitHub), two interleaved rounds, five rows (launch → window with
      its content, tab switch → shown, idle wakeups at 1 tab in the browser process, profile swipe → main-thread turn
-     p99, new window → on screen; `docs/perf/README.md` › The quick nightly gate). The smoke test of the same
+     p99, new window → on screen; `scripts/benchmarks/perf/README.md` › The quick nightly gate). The smoke test of the same
      candidate runs beside it. Exit 0 passes; 1 is a FAIL: don't publish, report the failing rows with both medians
      and the per-round deltas, and find the cause like any regression; 2 is an invalid round: run it again. Publish
      over a FAIL only when the owner says so in the thread ("publish over the gate"), and say in the report which rows
@@ -98,7 +98,7 @@ For each fix:
 - Never run Sparkle's `generate_keys`, `sign_update` or `generate_appcast` locally without `--ed-key-file` pointing at
   a throwaway key: without it they use, or create, the signing key in the login keychain.
 
-**The Mac app is the GPUI app** (`docs/releasing.md` › The GPUI app as the nightly): dispatch the loop above with
+**The Mac app is the GPUI app** (`.agents/guides/releasing-reference.md` › The GPUI app as the nightly): dispatch the loop above with
 `version` and `dry_run`; `gpui_ref` defaults to the dispatched commit, whose checks must be green. CI builds
 `crates/ardia-app` as `com.ardia.browser`, refuses an engine older than the newest release's Chromium, signs and
 notarizes it, and its `gpui-smoke` job (`gpui-smoke.sh`: Sparkle and, on CI, the delta from the newest published
@@ -112,8 +112,8 @@ from a branch off the `mac-rn-final` tag, with a higher build number.
 Batch nightlies when fixes land close together; never hold a fix back for a stable. A stable release's notes cover
 everything since the previous stable, nightlies included.
 
-`docs/releasing.md` is the reference for the machinery (keys, notarization, what release.sh checks);
-`docs/release-notes/README.md` is the notes style guide. Read the style guide before writing notes.
+`.agents/guides/releasing-reference.md` is the reference for the machinery (keys, notarization, what release.sh checks);
+`apps/site/src/content/release-notes/README.md` is the notes style guide. Read the style guide before writing notes.
 
 ## Ground rules (why they exist)
 
@@ -149,7 +149,7 @@ bumps the patch (0.1.5 → 0.1.6) unless the user says otherwise.
 
 ## 2. Write the notes
 
-Create `docs/release-notes/<version>.md` following `docs/release-notes/README.md`: frontmatter `date`
+Create `apps/site/src/content/release-notes/<version>.md` following `apps/site/src/content/release-notes/README.md`: frontmatter `date`
 (today, `YYYY-MM-DD`) and `headline` (30–60 chars, one sentence, the only witty line: the most noticeable
 change said dry and calm, true, no pun and no politics, with an open-country touch only where it fits, per
 the README's Voice section), then `## New` / `## Faster` (the
@@ -192,7 +192,7 @@ the release is odd (no digest, a version mismatch): keep the old pin and say so 
 
 ```bash
 sed -i '' 's/^ARDIA_VERSION=.*/ARDIA_VERSION=<version>/; s/^ARDIA_BUILD=.*/ARDIA_BUILD=<n+1>/' version.env
-git add docs/release-notes/<version>.md version.env
+git add apps/site/src/content/release-notes/<version>.md version.env
 git commit -m "Release <version>"
 scripts/release.sh <version>     # ~15–25 min with notarization; run it in the background and wait
 ```
@@ -233,7 +233,7 @@ git add packages/ardiacore/prebuilt-engines.tsv && git commit -m "Prebuilt engin
 `ARDIA_BUILD` in `version.env` is the build number Sparkle compares — it must go up every release, nightlies included
 (release.sh refuses one that isn't above every build in the published feed; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
 if `ARDIA_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
-changes, or the engine framework is stale (`docs/releasing.md` lists what it checks). It notarizes the app and the DMG with the
+changes, or the engine framework is stale (`.agents/guides/releasing-reference.md` lists what it checks). It notarizes the app and the DMG with the
 `ardia` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
 ends with "Notarized and stapled." If it says "NOT notarized.", the profile is gone or invalid
 (`xcrun notarytool history --keychain-profile ardia` shows why): stop and tell the user rather than
@@ -352,13 +352,13 @@ the release made counts go down, run `ratchet.mjs lower` with the arguments of t
 sessions' reports (`ratchet.json` and `ratchet-small.json` in `$TMPDIR/ac-ratchet`), a `--retry` for each retry report it
 produced, and `--micro` (under `gate.sh`, `TMPDIR` is the gate's scratch folder, `/tmp/ac-gate.XXXXXX`, named in its
 output). Then commit
-the lowered ceilings, and say which counts dropped. The wall-clock gate is a separate step: `docs/perf/README.md`.
+the lowered ceilings, and say which counts dropped. The wall-clock gate is a separate step: `scripts/benchmarks/perf/README.md`.
 
 ### 4c. Perf gate: the RC against the previous stable release (stable only)
 
 Every stable release is timed against the previous stable one before it publishes (never against a nightly: the
 control is `dist/<previous stable>/export/Ardia.app`), and ships only when every row passes
-(`docs/perf/README.md` › Gating a release). The copies and both templates were made beside the smoke test (step 4);
+(`scripts/benchmarks/perf/README.md` › Gating a release). The copies and both templates were made beside the smoke test (step 4);
 the timed part is two rounds of native-bench on the prepared copies, interleaved, launch x6, session x2 and windows x2
 each, about 19 minutes a round, both run by `gate.sh` (step 4) under its lock. Each round gets a new empty folder, and
 the verdict runs only when both rounds exited 0, so a retry never scores an earlier round or build.
@@ -368,21 +368,21 @@ invalid round, before scoring anything: a phase, run or sample missing, samples 
 the display asleep, or the rounds measuring different builds (version, build or code signature hash). Rerun the gate
 for a 2.
 
-js-bench is triage, not a gate step, when the ratchet passed: run its alternating loop (`docs/perf/README.md`) only
+js-bench is triage, not a gate step, when the ratchet passed: run its alternating loop (`scripts/benchmarks/perf/README.md`) only
 when a gate row fails or needs explaining. Afterwards read `scripts/agent/cpu-cap`'s log (`cpu-cap.log`): a pause of
 the bench or its instances during the run invalidates it, so rerun. Put the verdict table and both rounds' tables in
-`docs/perf/<previous>-to-<version>.md`.
+`scripts/benchmarks/perf/<previous>-to-<version>.md`.
 
 The notes get a `## Faster` section only when the release is measurably faster: a short table of the rows that
 moved (old, new, change) and one sentence naming the biggest win. A release that's the same within noise has no
 Faster section. (0.2.28 and 0.2.29 were also timed against 0.2.17, the last CEF release, with
-`scripts/release-compare-0.2.17.sh`, now in git history: `docs/perf/README.md`.)
+`scripts/release-compare-0.2.17.sh`, now in git history: `scripts/benchmarks/perf/README.md`.)
 
 ### 4d. The site's benchmarks: Ardia again, rivals kept (stable only)
 
 Measure the same build against the stored Dia and Helium rows, so ardia.dev's Benchmarks section and `/benchmarks`
 show this release. Only Ardia runs; the rivals' figures, versions and dates come from `apps/site/src/data/bench.json`
-(`docs/perf/vs-browsers.md` › Running it). Nightlies skip it, as they skip the perf gate.
+(`scripts/benchmarks/perf/vs-browsers.md` › Running it). Nightlies skip it, as they skip the perf gate.
 
 It never blocks the binary: publishing (step 5) doesn't wait for it. It has to run on the Mac mini, the machine
 bench.json was measured on (xbench refuses any other), and it's a timing run, so it takes the mini's perflab lock
@@ -411,7 +411,7 @@ node scripts/benchmarks/desktop/xbench.mjs clean --out $X/out --apps $X/apps --b
   stored file. Leave the site's numbers as they are and tell the owner a full rerun is needed; don't `--force` it.
 - **`full rerun due: …`** in the report's output: a stored rival is over 60 days old, or Dia or Helium in
   `/Applications` is a new major or minor version (1.53 → 1.54, 0.19 → 0.20). Put the line in the release report so
-  the owner can schedule the full rerun (`docs/perf/vs-browsers.md` › Every browser: it needs Dia's sign-in). It
+  the owner can schedule the full rerun (`scripts/benchmarks/perf/vs-browsers.md` › Every browser: it needs Dia's sign-in). It
   never blocks the release.
 - Check `git diff apps/site/src/data/bench.json`: Ardia's figures, `date`, `machine` and `best` change; no rival's
   figure, version or `measured` date does (the first merge also stamps `measured` on every entry). Read `$X/table.md` against the perf gate's numbers; a row that moved by more than the ranges deserves a look before
@@ -421,7 +421,7 @@ node scripts/benchmarks/desktop/xbench.mjs clean --out $X/out --apps $X/apps --b
 
 ## 5. Publish
 
-Both channels publish with `publish.sh` (`docs/releasing.md` › Cutting a release, step 4). From CI, after the smoke test
+Both channels publish with `publish.sh` (`.agents/guides/releasing-reference.md` › Cutting a release, step 4). From CI, after the smoke test
 and, for a stable, the perf gate passed:
 
 ```bash
@@ -431,20 +431,20 @@ gh run list -R ardia-browser/ardia -w release.yml -L 1        # its id; then gh 
 ```
 
 `publish.sh` runs in the workflow's last job: it tags nothing itself (the job pushes `v<version>`), merges the appcast
-onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command is released from ardia-browser/plugins, `docs/cli.md`), checks
+onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command is released from ardia-browser/plugins, `spec/cli.md`), checks
 `releases/latest/download/appcast.xml` and `https://ardia.dev/appcast.xml` list the version, and updates the tap when it has `HOMEBREW_TAP_TOKEN` (else run `update-tap.sh <version>`). Locally:
 `git tag v<version> && git push origin main v<version>`, then `.claude/skills/release/scripts/publish.sh <version>`.
 The release also ships up to three Sparkle deltas (`Ardia<build>-<earlier build>.delta`) that `appcast.sh` builds
 from the newest earlier zips; when none come out the sign job warns and the release goes on, so mention it in the
-report (`docs/releasing.md` › Deltas). `publish.sh` stops when the live feed is listed but won't download, and when the
+report (`.agents/guides/releasing-reference.md` › Deltas). `publish.sh` stops when the live feed is listed but won't download, and when the
 latest stable has no `appcast.xml` unless `PUBLISH_NEW_FEED=1`. If it stops on a missing feed, re-upload the last good
 `appcast.xml` (the last publishing run's `release` artifact) to the latest stable release with
-`gh release upload <tag> --clobber`, then re-run the publish (`docs/releasing.md` › Feed recovery).
+`gh release upload <tag> --clobber`, then re-run the publish (`.agents/guides/releasing-reference.md` › Feed recovery).
 `PUBLISH_NEW_FEED=1`, with a local `publish.sh`, is only for a genuinely new feed. A dry run only notes a missing feed.
 It holds the `release-lock` branch while it publishes, so
 it refuses to run alongside another publish, local or CI, naming the holder; `--break-lock` clears a lock older than
 2 h left by a publish that died. The build job has no secrets; a separate sign job, which installs nothing, holds the
-keys and deletes them before the launch check (`docs/releasing.md` › CI releases).
+keys and deletes them before the launch check (`.agents/guides/releasing-reference.md` › CI releases).
 
 **Smoke-testing CI's build.** Commit the bump and the notes first, then dispatch with `dry_run=true` (the default):
 the same build as a release candidate (`release.sh --rc`, signed and notarized), published nowhere. Its preflight
@@ -466,13 +466,13 @@ The release itself is then a second run with `dry_run=false` on the same commit.
 release. Both use the iPhone version pinned in `ios-release.yml`, and the real run uploads to Internal. Use the
 separate `public-link` run for public testers. A request to get a build on the owner's phone means installing a local
 Xcode development build or the iOS Release `device` IPA over USB or Xcode's paired wireless connection. See
-`docs/phone.md` for both paths.
+`apps/phone/ARCHITECTURE.md` for both paths.
 
 The engine is never packed by a release: when engine/ changed since the last prebuilt engine, release.sh stops and
 asks for `scripts/publish-engine.sh` first, which publishes `engine-<tree:12>` (with the Helium source and the unstripped
 symbols that `scripts/symbolicate-crash.sh` reads) and appends its line to `packages/ardiacore/prebuilt-engines.tsv`;
 commit that line before the release. Every release's notes end
-with a Source section linking its tag, so never delete or move a published tag (`docs/releasing.md` › Source and
+with a Source section linking its tag, so never delete or move a published tag (`.agents/guides/releasing-reference.md` › Source and
 licenses).
 
 `appcast.py merge` puts this release's item onto the feed as it's published right now, so nightlies that shipped while
@@ -498,7 +498,7 @@ the final RC and said ship).
    every interval, so everyone has it after a week. Someone who clicks Check for Updates… gets it at once. Publish as in
    step 5 and watch a day or two: `crash.log`, new `$exception`s in `telemetry.events` and errors in
    `telemetry.logs` (`.claude/skills/stats/queries.md`, Errors), `update_check` counts by version
-   (`docs/growth.md`). A problem found: flip the release's kill switch (`docs/kill-switches.md`) if it has one, and
+   (`apps/site/growth.md`). A problem found: flip the release's kill switch (`.agents/guides/kill-switches.md`) if it has one, and
    publish a fixed build with a higher build number: copies that haven't updated yet go straight to it.
 3. **Everyone.** Remove the interval from the published appcast, so every copy sees the update:
    ```bash
@@ -554,7 +554,7 @@ bare `git commit`) before dispatching the release; fetches also read the table o
 To add Linux to a release that shipped without it: publish the engine, then on a Linux machine at the release commit
 run `scripts/linux/release.sh <version>` and the `gh release upload` line it prints, then for a stable
 `scripts/linux/arch/publish-aur.sh <version> --package <tarball>`. `--engine nearest` or
-`--allow-dirty` make test builds, never releases (`docs/linux-ci.md` › Linux releases).
+`--allow-dirty` make test builds, never releases (`scripts/linux/linux-ci.md` › Linux releases).
 
 ### 5e. Windows installers
 
@@ -609,7 +609,7 @@ app (listed in `apps/site/README.md` › Screenshots):
   An in-process snapshot is not a substitute: it drops glass and Metal views.
 - **Replace in place:** save the new capture over the file with the same name, since Astro makes the sizes.
   Update the shot's `alt` text if what it shows changed, and check its phone crop (`focus` where the shot is used).
-- **Don't touch the rest:** leave the painted logo (`ardia-mark.png`, from `docs/brand/ardia`) alone unless
+- **Don't touch the rest:** leave the painted logo (`ardia-mark.png`, from `assets/brand/ardia`) alone unless
   the brand changed.
 
 Keep to the site's bar: few words, witty over wordy (see the existing lines). Build with `pnpm -C apps/site build`
@@ -666,7 +666,7 @@ ffmpeg -ss 1 -i apps/site/public/release-videos/fixes-<id>.mp4 -frames:v 1 -vf s
   apps/site/public/release-videos/fixes-<id>.jpg
 ```
 
-Keep the web copy under about 8 MB. Add `video: fixes-<id>` to the frontmatter of `docs/release-notes/<version>.md`
+Keep the web copy under about 8 MB. Add `video: fixes-<id>` to the frontmatter of `apps/site/src/content/release-notes/<version>.md`
 (and of any nightly the film also covers), commit the composition, the two files and the notes, and push: the site
 redeploys and plays it above the notes. `release.sh` links it in the GitHub body only when `video:` was set before
 the build, so for a film made after publishing add the same section by hand:

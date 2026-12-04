@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import series_base  # noqa: E402
 
 DEFAULT_REPO = os.environ.get("ARDIA_SERIES_BASE_REPO", "ardia-browser/ardia")
-REPACK = "re-run scripts/engine/series-base-pack.py on the builder (docs/engine-build.md, \"The series base archive\")"
+REPACK = "re-run scripts/engine/series-base-pack.py on the builder (spec/engine/build.md, \"The series base archive\")"
 
 
 class Result:

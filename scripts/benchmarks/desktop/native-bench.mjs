@@ -2,7 +2,7 @@
 // Native performance benchmark: launch, idle cost, memory, tab/window latency and background throttling of a
 // Release build, driven in hidden instances (ARDIA_BACKGROUND=1, a throwaway ARDIA_DATA_DIR each run).
 //
-// Gate recipe, what each row means and which rows don't compare across engines: docs/perf/README.md.
+// Gate recipe, what each row means and which rows don't compare across engines: scripts/benchmarks/perf/README.md.
 //
 //   node scripts/benchmarks/desktop/native-bench.mjs --app <Ardia.app> --out <dir> [options]
 //     --label <name>          name of this set of results (default: the folder two levels above the app, so

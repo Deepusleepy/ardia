@@ -149,7 +149,7 @@ check() {
     return 0
   fi
   echo "error: $problem." >&2
-  echo "error: build the engine (docs/engine-build.md) and set ARDIACORE_FRAMEWORK to it, check out a commit with a published engine, or set ARDIACORE_ALLOW_PUBLIC_MISMATCH=1 to build anyway." >&2
+  echo "error: build the engine (spec/engine/build.md) and set ARDIACORE_FRAMEWORK to it, check out a commit with a published engine, or set ARDIACORE_ALLOW_PUBLIC_MISMATCH=1 to build anyway." >&2
   return 1
 }
 

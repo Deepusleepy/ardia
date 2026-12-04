@@ -1471,7 +1471,7 @@ def conventions_verdict(top, commit, pushed, branch=None):
         what = f"{path} now has fewer {rule} violations than conventions-baseline.json lists ({detail.split(',')[0]}){more}. Lower its entry with `node {CONVENTIONS['checker']} --write-baseline`"
     else:
         shown = f" (`node {CONVENTIONS['checker']} --show {path}` lists them)" if rule == "comments" else ""
-        what = f"a new {rule} violation in {path} ({detail}){more}{shown}. Fix it (docs/conventions.md, `{rule}`)"
+        what = f"a new {rule} violation in {path} ({detail}){more}{shown}. Fix it (.agents/guides/conventions.md, `{rule}`)"
     return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding.{borrowed}"
 
 

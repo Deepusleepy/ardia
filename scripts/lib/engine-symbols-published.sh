@@ -30,7 +30,7 @@ listing="$(gh release view "$tag" -R "$REPO" --json assets --jq '.assets[] | [.n
 asset_size() { awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' <<<"$listing"; }
 for name in "$symbols" "$uuids"; do
   size="$(asset_size "$name")"
-  [ -n "$size" ] || die "$tag has no $name, so crashes in its engine can't be symbolicated: publish it with scripts/publish-engine.sh (docs/releasing.md backfills one)"
+  [ -n "$size" ] || die "$tag has no $name, so crashes in its engine can't be symbolicated: publish it with scripts/publish-engine.sh (.agents/guides/releasing-reference.md backfills one)"
   [ "$size" -gt 0 ] || die "$tag's $name is empty"
 done
 

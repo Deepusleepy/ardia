@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { releaseNote } from "./release-note.mjs";
 
-const notesDir = new URL("../../docs/release-notes/", import.meta.url).pathname;
+const notesDir = new URL("../../apps/site/src/content/release-notes/", import.meta.url).pathname;
 const note = (frontmatter) => {
   const path = join(mkdtempSync(join(tmpdir(), "ac-note-")), "0.0.1.md");
   writeFileSync(path, `---\n${frontmatter}\n---\n\n## Fixed\n`);

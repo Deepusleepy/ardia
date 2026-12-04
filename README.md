@@ -135,7 +135,7 @@ won't work in a build signed by anyone else.
 
 To change the engine itself (anything under `engine/`), build it from source: Chrome's framework from our patched
 Chromium tree in `~/chromium-build` (Chromium 158.0.8127.88 with the patch series in `engine/patches`;
-`docs/engine-build.md` › "Rebuilding", then `engine/chromium/apply.sh`,
+`spec/engine/build.md` › "Rebuilding", then `engine/chromium/apply.sh`,
 `engine/ardiacore/apply.sh` and `autoninja -C out/Release_GN_arm64 chrome_framework`; the first build takes about 2
 hours), and build the app with `--local-engine`.
 
@@ -149,7 +149,7 @@ build/Ardia.app/Contents/MacOS/ardia --data-dir /tmp/ardia-dev
 Other tasks: `scripts/gpui-checks.sh` (format, clippy, tests and bundle, as CI runs them), `scripts/check-fast.sh`
 (the quick subset), and `pnpm typecheck` and `pnpm test` for the shared UI and the scripts.
 Signed releases (DMG, Sparkle zip and appcast) are built by the Release workflow with `scripts/release.sh`, see
-`docs/releasing.md`.
+`.agents/guides/releasing-reference.md`.
 
 Shortcuts: ⌘T new tab, ⌘L command bar, ⌘W close, ⇧⌘T reopen, ⌘S sidebar, ⌘[ / ⌘] back/forward,
 ⌘R reload, ⌘1–⌘9 select tab, ⌃Tab cycle.
@@ -157,7 +157,7 @@ Shortcuts: ⌘T new tab, ⌘L command bar, ⌘W close, ⇧⌘T reopen, ⌘S side
 ## How Dia's New Tab light works
 
 Dia 1.50 turns this light off along with its rebrand (a painted mark, a single-colour power-up band
-and a halo around the bar; `docs/dia-spec.md` › "1.50 Sunglow"), and so does Ardia. The
+and a halo around the bar; `spec/dia-spec.md` › "1.50 Sunglow"), and so does Ardia. The
 reconstruction left the tree with it: `git show f2c0e251:packages/shaders/ios/AreaLightView.swift`.
 
 These findings come from disassembling the Metal libraries in `Dia.app` (v1.49.1) with
@@ -205,7 +205,7 @@ Only math and colour values are reused. No Dia images, fonts or binaries are cop
 ## Status
 
 Feature parity with Dia (everything but its AI) is tracked row by row in
-[docs/dia-feature-parity.md](docs/dia-feature-parity.md); releases and their notes are at
+[spec/dia-parity.md](spec/dia-parity.md); releases and their notes are at
 [ardia.dev/release-notes](https://ardia.dev/release-notes).
 
 ## Sponsors

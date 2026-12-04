@@ -1,4 +1,5 @@
 name: Android Release
+run-name: ${{ inputs.mode == 'draft' && (inputs.version != '' && format('Prepare Android release draft {0}', inputs.version) || 'Prepare Android release draft') || 'Android release dry run' }}
 
 on:
   workflow_dispatch:

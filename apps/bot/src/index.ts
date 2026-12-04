@@ -1,9 +1,11 @@
 import { createServer } from "node:http";
+import { Events } from "discord.js";
 import { SupportAssistant, SYSTEM_PROMPT } from "./assistant.js";
 import { loadConfig } from "./config.js";
 import { createDiscordBot } from "./discord.js";
 import { createBotModel } from "./model.js";
 import { RepositoryCache } from "./repository.js";
+import { createReleaseStatusTracker } from "./releaseStatus.js";
 import { shutdownTelemetry, startTelemetry } from "./telemetry.js";
 
 async function main(): Promise<void> {
@@ -19,6 +21,8 @@ async function main(): Promise<void> {
   const repository = new RepositoryCache();
   const assistant = new SupportAssistant(config, model, repository);
   const client = createDiscordBot(config, assistant);
+  const releaseStatus = createReleaseStatusTracker(client, config);
+  client.once(Events.ClientReady, () => releaseStatus?.start());
 
   const healthPort = Number.parseInt(process.env.PORT || "", 10);
   const healthServer = Number.isFinite(healthPort) && healthPort > 0
@@ -43,6 +47,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     console.log(`Shutting down (${signal})...`);
     healthServer?.close();
+    releaseStatus?.stop();
     client.destroy();
     await repository.close().catch(() => undefined);
     await shutdownTelemetry().catch(() => undefined);

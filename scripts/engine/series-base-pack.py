@@ -220,7 +220,7 @@ def cmd_pack(args):
     src = os.path.abspath(args.src or default_src())
     if not os.path.isdir(base):
         series_base.die(f"no series base at {base}: run `series.py capture-base --platform {args.platform}` on a tree "
-                        "Helium and the branding just left (docs/engine-build.md)")
+                        "Helium and the branding just left (spec/engine/build.md)")
     series = series_base.load_series()
     steps = series.read_series(args.platform)
     required, optional = series_base.base_paths(steps)
@@ -345,7 +345,7 @@ def pristine_extensions(src, helium_checkouts, paths, commit, absent=(), named=N
         extensions[path] = blob
     if problems:
         raise series_base.Problem("these files can't be added from Chromium's tag, so re-pack the base from a fresh "
-                                  "step-3 run (docs/engine-build.md, \"The series base archive\"):\n  " +
+                                  "step-3 run (spec/engine/build.md, \"The series base archive\"):\n  " +
                                   "\n  ".join(problems))
     return extensions
 

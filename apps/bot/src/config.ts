@@ -3,6 +3,9 @@ export type InferenceMode = "vibeproxy" | "codex";
 export interface BotConfig {
   nodeEnv: string;
   discordBotToken: string;
+  releaseChannelId: string;
+  releaseStatusEnabled: boolean;
+  githubToken?: string;
   inferenceMode: InferenceMode;
   modelId: string;
   vibeproxyBaseUrl: string;
@@ -64,10 +67,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
   const otelLogsEndpoint =
     env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT?.trim() ||
     (collectorHost ? `http://${collectorHost}:4318/v1/logs` : undefined);
+  const releaseStatusFlag = env.RELEASE_STATUS_ENABLED?.trim().toLowerCase();
 
   return {
     nodeEnv,
     discordBotToken: env.DISCORD_BOT_TOKEN?.trim() || "",
+    releaseChannelId: env.RELEASE_CHANNEL_ID?.trim() ?? "1577688638186065930",
+    releaseStatusEnabled: releaseStatusFlag !== "false" && releaseStatusFlag !== "0",
+    githubToken: env.GITHUB_TOKEN?.trim() || undefined,
     inferenceMode,
     modelId: env.MODEL_ID?.trim() || "gpt-6-luna",
     vibeproxyBaseUrl: (env.VIBEPROXY_BASE_URL?.trim() || "http://localhost:8317/v1").replace(/\/+$/, ""),

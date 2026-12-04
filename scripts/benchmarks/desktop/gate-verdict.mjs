@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The release perf gate's verdict over interleaved native-bench rounds, read pooled (docs/perf/README.md › Gating a
+// The release perf gate's verdict over interleaved native-bench rounds, read pooled (scripts/benchmarks/perf/README.md › Gating a
 // release). Each round is one `native-bench --control` run; its out dir holds <label>/results.json for both sides.
 //
 //   node scripts/benchmarks/desktop/gate-verdict.mjs --control <label> --candidate <label> <round dir> [<round dir> …]

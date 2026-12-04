@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 for v in dir recipient pr head attempt platform out; do [ -n "${!v}" ] || { echo "seal-artifact: --$v is required" >&2; exit 64; }; done
-grep -Eqx 'age1[0-9a-z]{58}' "$recipient" || { echo "::error::$recipient holds no age recipient: the owner sets it up (docs/engine-ci.md)"; exit 1; }
+grep -Eqx 'age1[0-9a-z]{58}' "$recipient" || { echo "::error::$recipient holds no age recipient: the owner sets it up (spec/engine/ci.md)"; exit 1; }
 if ! command -v age >/dev/null; then
   case "$(uname -s)" in
     Darwin) brew install -q age ;;

@@ -7,7 +7,7 @@ TRYING IT WITHOUT A MAC
 - Also there: the page menu (Find on Page, Reader, Block Ads and Trackers, Page Zoom, Desktop Site, Translate), Incognito (the eyes button), voice search (the microphone), History and Bookmarks, the share extension (Open in Ardia), Home Screen widgets and Control Center controls.
 
 PAIRING WITH A MAC IS OPTIONAL
-People who also use Ardia on a Mac can connect the two. On the Mac, Ardia's Settings › General › Sync › Connect Another Device shows a QR code. On the iPhone, the Sync row at the top of Settings scans it and asks for the "Ardia Sync" folder in iCloud Drive once. After that the iPhone shows the Mac's Spaces, pinned sites and open tabs, and the page menu's Send to <Mac name> sends the open page to that Mac. The data sits in the user's own iCloud Drive, locked with a key that only their devices hold. It never passes through a server of ours. How it works: https://github.com/ardia-browser/ardia/blob/main/docs/phone.md#sync-on-iphone
+People who also use Ardia on a Mac can connect the two. On the Mac, Ardia's Settings › General › Sync › Connect Another Device shows a QR code. On the iPhone, the Sync row at the top of Settings scans it and asks for the "Ardia Sync" folder in iCloud Drive once. After that the iPhone shows the Mac's Spaces, pinned sites and open tabs, and the page menu's Send to <Mac name> sends the open page to that Mac. The data sits in the user's own iCloud Drive, locked with a key that only their devices hold. It never passes through a server of ours. How it works: https://github.com/ardia-browser/ardia/blob/main/apps/phone/ARCHITECTURE.md#sync-on-iphone
 None of this is needed to review the app, and the app never asks for it.
 
 CHATGPT IS OPTIONAL

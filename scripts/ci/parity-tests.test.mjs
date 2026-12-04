@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { check, citations, DOC, ROOT } from "./parity-tests.mjs";
 
-const doc = readFileSync(join(ROOT, "docs/dia-feature-parity.md"), "utf8");
+const doc = readFileSync(join(ROOT, "spec/dia-parity.md"), "utf8");
 
-test("every test docs/dia-feature-parity.md cites is a file in the repo, cited by its path", () => {
+test("every test spec/dia-parity.md cites is a file in the repo, cited by its path", () => {
   const { found, problems } = check(ROOT, doc);
   assert.ok(found.length > 0, "the doc still cites its tests");
   assert.deepEqual(problems, []);

@@ -10,8 +10,8 @@ PATCHES = REPO / 'engine/patches'
 SERIES_WIN = REPO / 'scripts/windows/engine/series-win'
 SERIES_WIN_SCRIPT = REPO / 'scripts/windows/engine/series_win.py'
 WIN_PATCHES = REPO / 'scripts/windows/engine/patches'
-ENGINE_DOC = REPO / 'docs/engine-build.md'
-WINDOWS_DOC = REPO / 'docs/engine-build-windows.md'
+ENGINE_DOC = REPO / 'spec/engine/build.md'
+WINDOWS_DOC = REPO / 'spec/engine/build-windows.md'
 
 ENGINE_HEADER = ('Patch', 'What it does', 'Removable when')
 WINDOWS_HEADER = ('Patch', 'Line', 'What it does', 'Removable when')
@@ -156,7 +156,7 @@ def empty_cells(rows, columns, where):
             if not re.search(r'[A-Za-z0-9]', rendered(row[column])) or PLACEHOLDER.match(rendered(row[column]))]
 
 
-def engine_problems(series_text, doc_text, patch_files, where='docs/engine-build.md'):
+def engine_problems(series_text, doc_text, patch_files, where='spec/engine/build.md'):
     rows, problems = table(doc_text, ENGINE_HEADER, where)
     if rows is None:
         return problems
@@ -178,7 +178,7 @@ def engine_problems(series_text, doc_text, patch_files, where='docs/engine-build
     return problems
 
 
-def windows_problems(series_win_text, series_text, doc_text, win_patch_files, where='docs/engine-build-windows.md'):
+def windows_problems(series_win_text, series_text, doc_text, win_patch_files, where='spec/engine/build-windows.md'):
     rows, problems = table(doc_text, WINDOWS_HEADER, where)
     if rows is None:
         return problems

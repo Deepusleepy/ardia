@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findTests, languageOf, pickTest } from "./test-source.mjs";
 
-const HELP = `Checks the tests docs/dia-feature-parity.md cites. A row cites a test as a code span holding
+const HELP = `Checks the tests spec/dia-parity.md cites. A row cites a test as a code span holding
 its repo path, \`apps/browser/src/state/peek/peek.test.mjs\`, or one test in it,
 \`apps/browser/src/state/peek/peek.test.mjs#test name\`. Every cited file must exist and every
 cited test must be in it; a test file named any other way (a bare name, outside a code span)
@@ -14,7 +14,7 @@ fails the check.
   scripts/ci/parity-tests.mjs --list   print each row's tests: row, file, test (tab-separated)`;
 
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-export const DOC = "docs/dia-feature-parity.md";
+export const DOC = "spec/dia-parity.md";
 
 const TEST_FILE = String.raw`(?:[A-Za-z0-9_.@-]+\/)*(?:[A-Za-z0-9_.@-]+(?:\.test\.[A-Za-z0-9]+|-test\.mjs|Tests\.swift)|test_[A-Za-z0-9_]+\.py)`;
 const CITED = new RegExp(`^(${TEST_FILE})(?:#(.+))?$`);

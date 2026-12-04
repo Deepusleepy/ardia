@@ -22,7 +22,7 @@ const stored = () => ({
     { id: "speedometer", label: "Speedometer 3", unit: "score", lowerIsBetter: false, best: "ardia",
       browsers: { ardia: entry("Ardia", "0.2.38-nightly.7", 59.1, { measured: "2026-10-18" }), helium: entry("Helium", "0.19.3.1", 58.5), dia: entry("Dia", "1.53.0", 58.2) } },
   ],
-  method: "docs/perf/vs-browsers.md",
+  method: "scripts/benchmarks/perf/vs-browsers.md",
   notes: ["stored note"],
 });
 
@@ -36,7 +36,7 @@ const fresh = (over = {}) => ({
     { id: "launch-restore", label: "Cold launch → restored tab painted", unit: "ms", lowerIsBetter: true, best: "ardia", browsers: { ardia: entry("Ardia", "0.2.46", 340) } },
     { id: "memory-1", label: "Memory, 1 tab", unit: "MB", lowerIsBetter: true, best: "ardia", browsers: { ardia: entry("Ardia", "0.2.46", 290) } },
   ],
-  method: "docs/perf/vs-browsers.md",
+  method: "scripts/benchmarks/perf/vs-browsers.md",
   notes: ["fresh note"],
   ...over,
 });

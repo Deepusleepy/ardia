@@ -27,9 +27,9 @@ pnpm preview    # serve dist/
   `.not-pc`, `.windows-only`, `.linux-only`, `.x64-only` and `.arm-only` classes in `global.css` follow them; Windows
   installers come from the `windows-alpha` prerelease, which every release refreshes. Locally, check a platform with a
   different user agent (devtools' device toolbar).
-- **Release notes:** `/release-notes` renders the repo's `docs/release-notes/<version>.md` (one file per version,
+- **Release notes:** `/release-notes` renders the repo's `apps/site/src/content/release-notes/<version>.md` (one file per version,
   `src/content.config.ts`), newest first, each at `/release-notes#<version>`. The app opens that anchor after it
-  updates, so rebuild and redeploy the site when a release ships (`docs/releasing.md`).
+  updates, so rebuild and redeploy the site when a release ships (`.agents/guides/releasing-reference.md`).
 - **Hero poster:** until WebGL draws its first frame, the hero shows a WebP of that exact frame (dawn, or
   morning with reduced motion) in five framings: `tall` (phones), `mid`, `laptop` (16:10), `wide` (16:9) and
   `wider`. `src/data/heroPoster.ts` holds the media queries; the canvas crossfades in over it. After changing
@@ -86,7 +86,7 @@ Visitors are sorted before the first paint (`src/components/Device.astro`): phon
 "Send to my Mac" instead of Download (`src/scripts/send-to-mac.ts`), Windows and Linux get a "Mac only for now"
 line, and only Macs evaluate the `download-band` experiment (`src/components/Showcase.astro`). The `donate-floor`
 experiment (`src/components/Donate.astro`) is evaluated by anyone who nears the donate amounts. On localhost,
-`?nndevice=phone|mac|other` and `?nnflag=band|control|five|ten` force them. The experiment log is `docs/growth.md`.
+`?nndevice=phone|mac|other` and `?nnflag=band|control|five|ten` force them. The experiment log is `apps/site/growth.md`.
 
 Only ardia.dev reports. `pnpm dev`, `pnpm preview` and any other host stay silent unless you opt in from
 the console with `localStorage.setItem("ac:telemetry", "dev")`, and then

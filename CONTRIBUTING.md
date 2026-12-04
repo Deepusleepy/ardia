@@ -39,11 +39,11 @@ behave more like Dia is almost always welcome. A change that restyles it to tast
 Out of scope:
 
 - **AI features in the base browser.** AI ships only as a first-party plugin on the plugin host (#2462, #2463), off
-  until the user enables it. Dia's AI rows in `docs/dia-feature-parity.md` stay ⏸ until the plugin ships them.
+  until the user enables it. Dia's AI rows in `spec/dia-parity.md` stay ⏸ until the plugin ships them.
 - **Accounts or sign-in of our own.** Sync goes through the user's iCloud Drive and nothing else.
 - **Telemetry that carries browsing data.** Crash reports are opt-in and never include sites or searches.
 
-`docs/dia-feature-parity.md` is the checklist of what's done and what isn't. If you're vouched and want something to
+`spec/dia-parity.md` is the checklist of what's done and what isn't. If you're vouched and want something to
 do, pick from there, and update its row in the same PR.
 
 ## Getting it running
@@ -60,7 +60,7 @@ pnpm macos    # builds the Debug app and opens it
 You don't need to build Chromium. When there's no Chromium tree at `~/chromium-build`, the app's build downloads the
 prebuilt engine that matches your checkout's `engine/` folder
 (`packages/ardiacore/scripts/fetch-engine.sh`). That only works while `engine/` is unchanged from a commit on `main`.
-If you change the engine you need your own Chromium build: `docs/engine-build.md` has the whole thing, and a first
+If you change the engine you need your own Chromium build: `spec/engine/build.md` has the whole thing, and a first
 build takes about five hours.
 
 `pnpm macos` runs the app on its own data folder, `~/Library/Application Support/Ardia Dev`, so it never touches the
@@ -88,7 +88,7 @@ Where things live:
 | `apps/site` | ardia.dev (Astro) |
 | `infra/<service>` | Deploy setups, one folder per service |
 
-`docs/agent-brief.md` explains the architecture in depth. It's written for agents and is just as useful to people.
+`.agents/guides/architecture.md` explains the architecture in depth. It's written for agents and is just as useful to people.
 
 ## What a good change looks like
 
@@ -96,7 +96,7 @@ Where things live:
 
 "Looks close" isn't a match. Compare against a Dia capture of the same state with the same crop, and give the
 numbers: sizes, spacing, colours, and for motion, timing in frames. Record both browsers and step through at 30 fps.
-A bug fixed at 24 fps has come back more than once because the glitch lived between frames. `docs/dia-spec.md` holds
+A bug fixed at 24 fps has come back more than once because the glitch lived between frames. `spec/dia-spec.md` holds
 the values already measured from Dia.
 
 Parity covers behaviour too. Most bugs the owner reports are UX that any browser user expects without thinking:
@@ -132,7 +132,7 @@ layer, not adding a guard. Prefer the change that removes code. Reject complexit
 ### It's fast, and stays fast
 
 Performance is judged against the previous stable release: same or better, measured interleaved on a quiet machine
-(`docs/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
+(`scripts/benchmarks/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
 and it's there. Delete it, and it's gone. Fewer requests isn't a goal by itself, and a metric that hasn't been shown
 to follow real wall-clock time doesn't count as proof.
 
@@ -143,9 +143,9 @@ to follow real wall-clock time doesn't count as proof.
   stay.
 - Read the surrounding code first and match its naming and idioms. New features go in new files where that makes
   sense.
-- Read `docs/store-api.md` before you touch app state.
+- Read `apps/browser/store-api.md` before you touch app state.
 - Skills live only in the root `.claude/skills`. Deploy setups live only in `infra/<service>`.
-- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `docs/agent-brief.md` explains how
+- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `.agents/guides/architecture.md` explains how
   to change one.
 - When the shared UI starts needing desktop host code older hosts lack, bump `NATIVE_API_VERSION` in
   `apps/browser/src/platform/nativeApi.ts`.
@@ -165,7 +165,7 @@ python3 engine/patches/series.py check  # if you touched engine/patches
 ```
 
 The end-to-end checks (shortcuts, tab dragging, profile swipes, windowing, sync, import, the engine acceptance run)
-need a built app and run hidden instances. `docs/testing.md` lists each one with what it guards. When you fix a
+need a built app and run hidden instances. `.agents/guides/testing.md` lists each one with what it guards. When you fix a
 regression, add its case to the matching check so it can't come back quietly.
 
 Never read a real browser profile in a test, Ardia's included. Build fixtures. Screenshots for the site, the README or
@@ -175,7 +175,7 @@ a PR use neutral pages, never someone's feed or personal data.
 
 Chromium builds are incremental. Never run `gn clean` or `gclient sync` on a tree you care about, and don't delete
 `out/`: a full rebuild costs about five hours. Patches go in `engine/patches/` in the order `engine/patches/series`
-gives, and our Chrome-side code lives in `engine/chromium` and `engine/ardiacore`. `docs/engine-build.md` covers
+gives, and our Chrome-side code lives in `engine/chromium` and `engine/ardiacore`. `spec/engine/build.md` covers
 both. A PR that changes `engine/` means the next release publishes a new prebuilt engine, so say so in the
 description.
 
@@ -271,11 +271,11 @@ in a PR.
 Copy in the app, on the site and in release notes is short, plain and a little funny. Internet slang is fine.
 Corporate-cute lines aren't. "Sign-up not included" got cut for being cringe, and so did the "no account" and
 "no sign-up" tags and the price badge. Say what the thing does with a number or a mechanism. Release notes
-follow `docs/release-notes/README.md`. The site has to look right on a phone.
+follow `apps/site/src/content/release-notes/README.md`. The site has to look right on a phone.
 
 ## Working with a coding agent
 
-Plenty of Ardia was written by agents, so using one is fine. Point it at `AGENTS.md` and `docs/agent-brief.md`
+Plenty of Ardia was written by agents, so using one is fine. Point it at `AGENTS.md` and `.agents/guides/architecture.md`
 first. Those files hold the owner's standing rules (hidden test instances, no focus stealing, isolated builds, the
 no-comments rule), and they're why a change goes in without a long back-and-forth. For risky logic (races, object
 lifetimes, security, migrations, sync), get a second model to review the change before and after, and reproduce each

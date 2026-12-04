@@ -131,7 +131,7 @@ fi
 provisioning_profile="${RELEASE_PROVISIONING_PROFILE:-}"
 
 notes_body="$work/notes-body.md"
-notes="$root/docs/release-notes/$version.md"
+notes="$root/apps/site/src/content/release-notes/$version.md"
 notes_video=""
 if [ -f "$notes" ]; then
   note() { node "$root/scripts/lib/release-note.mjs" "$notes" "$1"; }
@@ -142,7 +142,7 @@ elif [ "$rc" = 1 ]; then
   headline="Release candidate $version"
   echo "A release candidate of Ardia $version. Not published." > "$notes_body"
 else
-  die "no release notes: write docs/release-notes/$version.md first"
+  die "no release notes: write apps/site/src/content/release-notes/$version.md first"
 fi
 
 dirty="$(git -C "$root" status --porcelain -- version.env apps/browser packages engine scripts/dmg | grep -v ' apps/browser/build' || true)"

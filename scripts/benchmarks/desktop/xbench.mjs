@@ -2,7 +2,7 @@
 // Cross-browser benchmark: Ardia against Dia, Helium and Google Chrome on the release gate's rows that every Chromium
 // browser can be measured on the same way. One harness drives all four from outside the app, over CDP, with the same
 // local pages, window size, fresh profile per run and number of runs, interleaved browser by browser (A B C D, then
-// rotated). Method, fairness rules and results: docs/perf/vs-browsers.md.
+// rotated). Method, fairness rules and results: scripts/benchmarks/perf/vs-browsers.md.
 //
 //   node scripts/benchmarks/desktop/xbench.mjs run    --out <dir> [options]   measure (resumable: done items are skipped)
 //   node scripts/benchmarks/desktop/xbench.mjs check  --out <dir> [options]   one quick look per browser, nothing kept
@@ -1138,7 +1138,7 @@ function report(names) {
     harness: HARNESS,
     browsers,
     rows,
-    method: "docs/perf/vs-browsers.md",
+    method: "scripts/benchmarks/perf/vs-browsers.md",
     notes: NOTES,
   };
   for (const row of result.rows) {

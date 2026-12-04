@@ -25,6 +25,7 @@
 #include "base/strings/strcat.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
+#include "chrome/browser/ardia/ac_cli_token_command.h"
 #include "chrome/browser/ardia/ac_cli_token_policy_internal.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -314,10 +315,12 @@ bool TokenClient::FilterCommand(std::string& message, std::string* reply) {
                            reply);
   }
   outstanding_[key] = NeedsResponse(*method) ? *method : std::string();
-  message = base::WriteJson(command).value_or(std::string());
-  if (message.empty()) {
-    outstanding_.erase(key);
-    return false;
+  if (!CommandForwardsVerbatim(message, command)) {
+    message = base::WriteJson(command).value_or(std::string());
+    if (message.empty()) {
+      outstanding_.erase(key);
+      return false;
+    }
   }
   if (*method == "Tracing.start") {
     if (!tracing_active()) {

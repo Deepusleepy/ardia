@@ -60,7 +60,10 @@ class CdpSession : public content::DevToolsAgentHostClient {
             CdpDone done,
             std::string_view session_id = {},
             std::optional<base::TimeDelta> timeout = kCdpStepDeadline);
-  void SetEventSink(CdpEventSink sink) { event_sink_ = std::move(sink); }
+  void SetEventSink(CdpEventSink sink) {
+    sink_ready_ = true;
+    event_sink_ = std::move(sink);
+  }
   void SetClosedCallback(base::OnceCallback<void(std::string)> closed) {
     closed_ = std::move(closed);
   }
@@ -93,6 +96,7 @@ class CdpSession : public content::DevToolsAgentHostClient {
   int next_id_ = 1;
   std::map<int, CdpDone> pending_;
   CdpEventSink event_sink_;
+  bool sink_ready_ = false;
   size_t queued_events_ = 0;
   uint64_t dropped_events_ = 0;
   base::OnceCallback<void(std::string)> closed_;

@@ -22,6 +22,8 @@ ardia_sources = [
   "ac_cli_owned_tabs.h",
   "ac_cli_page_signals.cc",
   "ac_cli_page_signals.h",
+  "ac_cli_token_command.cc",
+  "ac_cli_token_command.h",
   "ac_cli_token_grants.cc",
   "ac_cli_token_grants.h",
   "ac_cli_token_policy.cc",

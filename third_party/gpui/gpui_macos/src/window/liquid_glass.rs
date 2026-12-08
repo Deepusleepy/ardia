@@ -373,6 +373,58 @@ fn host_frame(
     [gpui_x + x, y, width, height]
 }
 
+fn halfway_to_neighbours(
+    [x, y, width, height]: [f64; 4],
+    [glass_x, glass_y, glass_width, glass_height]: [f64; 4],
+    neighbours: impl IntoIterator<Item = [f64; 4]>,
+) -> [f64; 4] {
+    let (reach_left, reach_bottom, reach_right, reach_top) = (x, y, x + width, y + height);
+    let (mut left, mut bottom, mut right, mut top) =
+        (reach_left, reach_bottom, reach_right, reach_top);
+    for [nx, ny, nw, nh] in neighbours {
+        let (n_left, n_bottom) = (nx - glass_x, ny - glass_y);
+        let (n_right, n_top) = (n_left + nw, n_bottom + nh);
+        let reaches = n_left < reach_right
+            && reach_left < n_right
+            && n_bottom < reach_top
+            && reach_bottom < n_top;
+        let beside =
+            n_right <= 0. || n_left >= glass_width || n_top <= 0. || n_bottom >= glass_height;
+        if !reaches || !beside {
+            continue;
+        }
+        if n_right <= 0. {
+            left = left.max(n_right / 2.);
+        } else if n_left >= glass_width {
+            right = right.min((glass_width + n_left) / 2.);
+        } else if n_top <= 0. {
+            bottom = bottom.max(n_top / 2.);
+        } else {
+            top = top.min((glass_height + n_bottom) / 2.);
+        }
+    }
+    [left, bottom, right - left, top - bottom]
+}
+
+fn corners_with_full_margin(
+    [x, y, width, height]: [f64; 4],
+    [_, _, glass_width, glass_height]: [f64; 4],
+) -> usize {
+    let left = x <= -BACKING_MARGIN;
+    let bottom = y <= -BACKING_MARGIN;
+    let right = x + width >= glass_width + BACKING_MARGIN;
+    let top = y + height >= glass_height + BACKING_MARGIN;
+    [
+        (left && bottom, 1),
+        (right && bottom, 2),
+        (left && top, 4),
+        (right && top, 8),
+    ]
+    .into_iter()
+    .filter_map(|(full, corner)| full.then_some(corner))
+    .sum()
+}
+
 fn union_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     let min_x = a[0].min(b[0]);
     let min_y = a[1].min(b[1]);
@@ -726,6 +778,11 @@ impl GlassLayout {
     ) -> Self {
         let points = |value: ScaledPixels| f64::from(value) / scale_factor;
         let groups = &self.groups;
+        let frames = self
+            .regions
+            .iter()
+            .map(|(id, _, placement)| (*id, placement.group, placement.frame))
+            .collect::<Vec<_>>();
         for (id, _, placement) in &mut self.regions {
             placement.backing =
                 backings
@@ -753,12 +810,20 @@ impl GlassLayout {
                         let top = bottom + under_height;
                         let x = left.max(-BACKING_MARGIN);
                         let y = bottom.max(-BACKING_MARGIN);
-                        let frame = [
-                            x,
-                            y,
-                            right.min(width + BACKING_MARGIN) - x,
-                            top.min(height + BACKING_MARGIN) - y,
-                        ];
+                        let neighbours = frames
+                            .iter()
+                            .filter(|(other, group, _)| other != id && *group == placement.group)
+                            .map(|(.., frame)| *frame);
+                        let frame = halfway_to_neighbours(
+                            [
+                                x,
+                                y,
+                                right.min(width + BACKING_MARGIN) - x,
+                                top.min(height + BACKING_MARGIN) - y,
+                            ],
+                            placement.frame,
+                            neighbours,
+                        );
                         (frame[2] > 0. && frame[3] > 0.).then_some(GlassBacking {
                             color: *color,
                             frame,
@@ -1582,19 +1647,18 @@ fn back_glass(view: &NSView, placement: &GlassPlacement) {
         let _: () = msg_send![&*layer, insertSublayer: &*under, atIndex: 0u32];
         under
     });
-    let [x, y, width, height] = backing.frame;
-    let [_, _, glass_width, glass_height] = placement.frame;
+    let [_, _, width, height] = backing.frame;
     let radius = (placement.corner_radius + BACKING_MARGIN)
         .min(width / 2.)
         .min(height / 2.)
         .max(0.);
-    let whole = x <= -BACKING_MARGIN
-        && y <= -BACKING_MARGIN
-        && x + width >= glass_width + BACKING_MARGIN
-        && y + height >= glass_height + BACKING_MARGIN;
     unsafe {
         let _: () = msg_send![&*under, setFrame: rect(backing.frame)];
-        let _: () = msg_send![&*under, setCornerRadius: if whole { radius } else { 0. }];
+        let _: () = msg_send![&*under, setCornerRadius: radius];
+        let _: () = msg_send![
+            &*under,
+            setMaskedCorners: corners_with_full_margin(backing.frame, placement.frame)
+        ];
         set_layer_color(&under, Some(&ns_color(backing.color, false)));
     }
 }
@@ -2647,6 +2711,72 @@ mod tests {
 
     fn count(calls: &[&str], call: &str) -> usize {
         calls.iter().filter(|recorded| **recorded == call).count()
+    }
+
+    #[test]
+    fn a_trimmed_backing_does_not_depend_on_the_order_of_its_neighbours() {
+        let backing = [-6., -6., 52., 52.];
+        let glass = [100., 100., 40., 40.];
+        let diagonal = [142., 142., 40., 40.];
+        let above = [100., 141., 40., 40.];
+        assert_eq!(
+            halfway_to_neighbours(backing, glass, [diagonal, above]),
+            halfway_to_neighbours(backing, glass, [above, diagonal])
+        );
+    }
+
+    #[test]
+    fn a_backing_trimmed_below_keeps_only_its_top_corners_rounded() {
+        let glass = [0., 0., 40., 40.];
+        let trimmed_below = [-6., -2., 52., 48.];
+        assert_eq!(corners_with_full_margin(trimmed_below, glass), 4 | 8);
+    }
+
+    #[test]
+    fn buttons_in_a_row_keep_their_backings_off_each_other() {
+        let card = Bounds {
+            origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+            size: size(ScaledPixels(800.), ScaledPixels(300.)),
+        };
+        let frame = [0., 0., 400., 300.];
+        let mut scene = gpui::Scene::default();
+        scene.insert_primitive(gpui::Quad {
+            bounds: card,
+            content_mask: gpui::ContentMask { bounds: card },
+            background: gpui::hsla(0., 0., 0.17, 1.).into(),
+            ..gpui::Quad::default()
+        });
+        scene.insert_liquid_glass(region(1, 0, 200., None));
+        scene.insert_liquid_glass(region(2, 0, 308., None));
+        scene.insert_liquid_glass(region(3, 0, 416., None));
+        scene.finish();
+        let underlay = super::super::underlay::Underlay::over_window(&scene, 1.);
+        let layout = GlassLayout::new(&scene.liquid_glass_regions, [], 2., frame, None)
+            .with_backings(
+                &underlay.glass_backings(&scene.liquid_glass_regions),
+                2.,
+                frame,
+            );
+        let backings = layout
+            .regions
+            .iter()
+            .map(|(_, _, placement)| {
+                let backing = placement
+                    .backing
+                    .expect("glass on the card is backed")
+                    .frame;
+                (backing, corners_with_full_margin(backing, placement.frame))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            backings,
+            [
+                ([-6., -6., 58., 42.], 1 | 4),
+                ([-2., -6., 54., 42.], 0),
+                ([-2., -6., 58., 42.], 2 | 8),
+            ],
+            "each backing stops halfway to its neighbour, so it never covers it, and only the row's outer corners stay rounded"
+        );
     }
 
     #[test]
